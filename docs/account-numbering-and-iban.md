@@ -73,7 +73,7 @@ floating-point types are never used.
 | BLZ, branch code, account-number format and range | `BankNumberingPolicy` | infrastructure |
 | MOD-97 check digits | `GermanIbanCalculator` | infrastructure |
 | Combine the above | `KontoWerkIbanGenerator` (adapter) | infrastructure |
-| Spring wiring | `AccountConfiguration` | infrastructure |
+| Spring wiring | `AccountConfiguration`; `PostgresPersistenceConfiguration` (`postgres` profile) | infrastructure |
 
 `OpenAccountService` only knows the `IbanGenerator` port. It does not know the BLZ, the branch
 rules, MOD-97 or how serial numbers are allocated.
@@ -133,6 +133,15 @@ curl -i -X POST http://localhost:8080/accounts \
 
 ### Successful response: `201 Created`
 
+The `Location` header contains the path of the new account:
+
+```http
+HTTP/1.1 201 Created
+Location: /accounts/24855468-9f3c-4106-b31f-f843f3b65c75
+```
+
+The body contains the account:
+
 ```json
 {
   "accountId": "24855468-9f3c-4106-b31f-f843f3b65c75",
@@ -155,7 +164,7 @@ curl -i -X POST http://localhost:8080/accounts \
 
 ### Error responses
 
-Request errors (`400`, `415`) use RFC 9457 problem details
+Request errors (`400`, `409`, `415`) use RFC 9457 problem details
 (`Content-Type: application/problem+json`). Unexpected server errors (`500`) use Spring Boot's
 default error JSON. Neither contains stack traces. Example `400` body:
 
@@ -167,6 +176,7 @@ default error JSON. Neither contains stack traces. Example `400` body:
 |---|---|
 | `201 Created` | account opened |
 | `400 Bad Request` | `customerId` missing or `null`, not a valid UUID, malformed JSON, or no body |
+| `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | request body is not `application/json` |
 | `500 Internal Server Error` | unexpected server-side failure, e.g. the branch's account-number range is exhausted |
 
@@ -183,6 +193,7 @@ curl -i http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c
 | `200 OK` | account found; body as in the `201` response above |
 | `400 Bad Request` | `accountId` is not a valid UUID |
 | `404 Not Found` | no account with this id exists |
+| `409 Conflict` | the request conflicted with a concurrent change and can be retried |
 
 Example `404` body (`application/problem+json`):
 
