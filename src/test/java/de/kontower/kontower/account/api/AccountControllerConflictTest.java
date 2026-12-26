@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import de.kontower.kontower.account.application.ConcurrencyConflictException;
+import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
@@ -22,8 +23,8 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /**
- * HTTP mapping of {@link ConcurrencyConflictException}. No endpoint updates an existing account
- * yet, so the conflict is simulated by a {@link TransactionRunner} that always reports one.
+ * HTTP mapping of {@link ConcurrencyConflictException}. The in-memory profile never has a conflict,
+ * so it is simulated by a {@link TransactionRunner} that always reports one.
  */
 class AccountControllerConflictTest {
 
@@ -31,7 +32,8 @@ class AccountControllerConflictTest {
     private final TransactionRunner conflicting = new ConflictingTransactionRunner();
     private final MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AccountController(
             new OpenAccountService(repository, () -> null, conflicting),
-            new GetAccountService(repository, conflicting))).build();
+            new GetAccountService(repository, conflicting),
+            new DepositService(repository, conflicting))).build();
 
     @Test
     void conflictOnPostReturns409ProblemDetail() throws Exception {
@@ -43,6 +45,13 @@ class AccountControllerConflictTest {
     @Test
     void conflictOnGetReturns409ProblemDetail() throws Exception {
         expectConflict(mockMvc.perform(get("/accounts/{accountId}", UUID.randomUUID())));
+    }
+
+    @Test
+    void conflictOnDepositReturns409ProblemDetail() throws Exception {
+        expectConflict(mockMvc.perform(post("/accounts/{accountId}/deposits", UUID.randomUUID())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"amount\":10.00,\"currency\":\"EUR\"}")));
     }
 
     private static void expectConflict(ResultActions response) throws Exception {

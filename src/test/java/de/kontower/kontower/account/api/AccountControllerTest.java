@@ -12,8 +12,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.domain.Account;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -23,7 +28,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * End-to-end MVC tests for {@code POST /accounts} with the real Spring wiring
+ * End-to-end MVC tests for the account endpoints with the real Spring wiring
  * (OpenAccountService, KontoWerk IBAN generator, in-memory repository).
  */
 @SpringBootTest
@@ -36,6 +41,10 @@ class AccountControllerTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    /** Only for account states that no endpoint can create yet, e.g. FROZEN. */
+    @Autowired
+    private AccountRepository accountRepository;
 
     private ResultActions postAccounts(String json) throws Exception {
         return mockMvc.perform(post("/accounts").contentType(MediaType.APPLICATION_JSON).content(json));
@@ -221,6 +230,156 @@ class AccountControllerTest {
                 .andExpect(jsonPath("$.trace").doesNotExist())
                 .andExpect(jsonPath("$.exception").doesNotExist())
                 .andExpect(content().string(not(containsString("jackson"))))
+                .andExpect(content().string(not(containsString("Exception"))));
+    }
+
+    // --- POST /accounts/{accountId}/deposits ---
+
+    private String openAccount() throws Exception {
+        String created = postAccounts(body(UUID.randomUUID())).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(created, "$.accountId");
+    }
+
+    private ResultActions postDeposit(Object accountId, String json) throws Exception {
+        return mockMvc.perform(post("/accounts/{accountId}/deposits", accountId)
+                .contentType(MediaType.APPLICATION_JSON).content(json));
+    }
+
+    private void expectBalance(String accountId, String balance) throws Exception {
+        mockMvc.perform(get("/accounts/{accountId}", accountId))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("\"balance\":" + balance + ",")));
+    }
+
+    private void changeStoredAccount(String accountId, Consumer<Account> change) {
+        Account account = accountRepository.findById(UUID.fromString(accountId)).orElseThrow();
+        change.accept(account);
+        accountRepository.save(account);
+    }
+
+    @Test
+    void depositReturnsOkWithTheUpdatedAccount() throws Exception {
+        String accountId = openAccount();
+
+        String response = postDeposit(accountId, "{\"amount\":25.50,\"currency\":\"EUR\"}")
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.*", hasSize(6)))
+                .andExpect(jsonPath("$.accountId").value(accountId))
+                .andExpect(jsonPath("$.currency").value("EUR"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(content().string(containsString("\"balance\":25.50,")))
+                .andReturn().getResponse().getContentAsString();
+
+        mockMvc.perform(get("/accounts/{accountId}", accountId))
+                .andExpect(status().isOk())
+                .andExpect(content().string(response));
+    }
+
+    @Test
+    void depositsAddUp() throws Exception {
+        String accountId = openAccount();
+
+        postDeposit(accountId, "{\"amount\":10,\"currency\":\"EUR\"}").andExpect(status().isOk());
+        postDeposit(accountId, "{\"amount\":0.01,\"currency\":\"EUR\"}").andExpect(status().isOk());
+
+        expectBalance(accountId, "10.01");
+    }
+
+    @Test
+    void largestAllowedAmountIsAccepted() throws Exception {
+        String accountId = openAccount();
+
+        postDeposit(accountId, "{\"amount\":999999999999.99,\"currency\":\"EUR\"}").andExpect(status().isOk());
+
+        expectBalance(accountId, "999999999999.99");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"currency\":\"EUR\"}",
+            "{\"amount\":null,\"currency\":\"EUR\"}",
+            "{\"amount\":10.00}",
+            "{\"amount\":10.00,\"currency\":null}",
+            "{\"amount\":0,\"currency\":\"EUR\"}",
+            "{\"amount\":-5.00,\"currency\":\"EUR\"}",
+            "{\"amount\":10.005,\"currency\":\"EUR\"}",
+            "{\"amount\":0.001,\"currency\":\"EUR\"}",
+            "{\"amount\":1000000000000,\"currency\":\"EUR\"}",
+            "{\"amount\":1e1000000,\"currency\":\"EUR\"}",
+            "{\"amount\":\"abc\",\"currency\":\"EUR\"}",
+            "{\"amount\":10.00,\"currency\":\"EURO\"}",
+            "{\"amount\":"
+    })
+    void invalidDepositReturnsBadRequestAndKeepsTheBalance(String json) throws Exception {
+        String accountId = openAccount();
+
+        postDeposit(accountId, json)
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(content().string(not(containsString("Exception"))));
+
+        expectBalance(accountId, "0.00");
+    }
+
+    @Test
+    void depositWithInvalidAccountIdReturnsBadRequest() throws Exception {
+        postDeposit("not-a-uuid", "{\"amount\":10.00,\"currency\":\"EUR\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    void depositToUnknownAccountReturnsNotFound() throws Exception {
+        UUID unknownId = UUID.randomUUID();
+
+        postDeposit(unknownId, "{\"amount\":10.00,\"currency\":\"EUR\"}")
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Account " + unknownId + " was not found"));
+    }
+
+    @Test
+    void depositInOtherCurrencyReturnsUnprocessableContent() throws Exception {
+        String accountId = openAccount();
+
+        expectUnprocessable(postDeposit(accountId, "{\"amount\":10.00,\"currency\":\"USD\"}"),
+                "currency mismatch: account is in EUR but amount is in USD");
+
+        expectBalance(accountId, "0.00");
+    }
+
+    @Test
+    void depositToFrozenAccountReturnsUnprocessableContent() throws Exception {
+        String accountId = openAccount();
+        changeStoredAccount(accountId, Account::freeze);
+
+        expectUnprocessable(postDeposit(accountId, "{\"amount\":10.00,\"currency\":\"EUR\"}"),
+                "cannot deposit: account is FROZEN");
+
+        expectBalance(accountId, "0.00");
+    }
+
+    @Test
+    void depositToClosedAccountReturnsUnprocessableContent() throws Exception {
+        String accountId = openAccount();
+        changeStoredAccount(accountId, Account::close);
+
+        expectUnprocessable(postDeposit(accountId, "{\"amount\":10.00,\"currency\":\"EUR\"}"),
+                "cannot deposit: account is CLOSED");
+
+        expectBalance(accountId, "0.00");
+    }
+
+    private static void expectUnprocessable(ResultActions response, String detail) throws Exception {
+        response.andExpect(status().is(422))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.detail").value(detail))
+                .andExpect(jsonPath("$.trace").doesNotExist())
                 .andExpect(content().string(not(containsString("Exception"))));
     }
 }
