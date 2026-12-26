@@ -21,7 +21,8 @@ import java.util.UUID;
  * <p>
  * Rule violations caused by the account's current state throw {@link IllegalStateException};
  * invalid arguments throw {@link IllegalArgumentException}; null arguments throw
- * {@link NullPointerException}.
+ * {@link NullPointerException}. Two violations have their own subtypes:
+ * {@link AccountNotActiveException} and {@link CurrencyMismatchException}.
  */
 public final class Account {
 
@@ -102,16 +103,14 @@ public final class Account {
 
     private void requireActive(String operation) {
         if (status != AccountStatus.ACTIVE) {
-            throw new IllegalStateException("cannot " + operation + ": account is " + status);
+            throw new AccountNotActiveException(operation, status);
         }
     }
 
     private void requireValidAmount(Money amount) {
         Objects.requireNonNull(amount, "amount must not be null");
         if (!amount.currency().equals(balance.currency())) {
-            throw new IllegalArgumentException(
-                    "currency mismatch: account is in " + balance.currency().getCurrencyCode()
-                            + " but amount is in " + amount.currency().getCurrencyCode());
+            throw new CurrencyMismatchException(balance.currency(), amount.currency());
         }
         if (isZero(amount)) {
             throw new IllegalArgumentException("amount must be positive");

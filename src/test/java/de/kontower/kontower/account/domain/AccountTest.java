@@ -145,6 +145,52 @@ class AccountTest {
                 .isInstanceOf(NullPointerException.class);
     }
 
+    // --- rule violations have their own exception types ---
+
+    @Test
+    void depositToFrozenAccountThrowsAccountNotActive() {
+        Account account = frozenAccount("100.00");
+
+        assertThatThrownBy(() -> account.deposit(eur("10.00")))
+                .isInstanceOf(AccountNotActiveException.class)
+                .hasMessage("cannot deposit: account is FROZEN");
+        assertThat(account.balance()).isEqualTo(eur("100.00"));
+    }
+
+    @Test
+    void depositToClosedAccountThrowsAccountNotActive() {
+        Account account = closedAccount();
+
+        assertThatThrownBy(() -> account.deposit(eur("10.00")))
+                .isInstanceOf(AccountNotActiveException.class)
+                .hasMessage("cannot deposit: account is CLOSED");
+        assertThat(account.balance()).isEqualTo(eur("0.00"));
+    }
+
+    @Test
+    void depositInOtherCurrencyThrowsCurrencyMismatch() {
+        Account account = activeAccount("100.00");
+
+        assertThatThrownBy(() -> account.deposit(Money.of(new BigDecimal("10.00"), USD)))
+                .isInstanceOf(CurrencyMismatchException.class)
+                .hasMessage("currency mismatch: account is in EUR but amount is in USD");
+        assertThat(account.balance()).isEqualTo(eur("100.00"));
+    }
+
+    @Test
+    void withdrawReportsTheSameRuleViolationTypes() {
+        Account frozen = frozenAccount("100.00");
+        Account active = activeAccount("100.00");
+
+        assertThatThrownBy(() -> frozen.withdraw(eur("10.00")))
+                .isInstanceOf(AccountNotActiveException.class)
+                .hasMessage("cannot withdraw: account is FROZEN");
+        assertThatThrownBy(() -> active.withdraw(Money.of(new BigDecimal("10.00"), USD)))
+                .isInstanceOf(CurrencyMismatchException.class);
+        assertThat(frozen.balance()).isEqualTo(eur("100.00"));
+        assertThat(active.balance()).isEqualTo(eur("100.00"));
+    }
+
     // --- withdraw ---
 
     @Test

@@ -1,12 +1,17 @@
 package de.kontower.kontower.account.api;
 
+import de.kontower.kontower.account.api.request.DepositRequest;
 import de.kontower.kontower.account.api.request.OpenAccountRequest;
 import de.kontower.kontower.account.api.response.AccountResponse;
 import de.kontower.kontower.account.application.AccountNotFoundException;
 import de.kontower.kontower.account.application.ConcurrencyConflictException;
+import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.domain.Account;
+import de.kontower.kontower.account.domain.AccountNotActiveException;
+import de.kontower.kontower.account.domain.CurrencyMismatchException;
+import de.kontower.kontower.account.domain.Money;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.UUID;
@@ -30,10 +35,13 @@ public class AccountController {
 
     private final OpenAccountService openAccountService;
     private final GetAccountService getAccountService;
+    private final DepositService depositService;
 
-    public AccountController(OpenAccountService openAccountService, GetAccountService getAccountService) {
+    public AccountController(OpenAccountService openAccountService, GetAccountService getAccountService,
+            DepositService depositService) {
         this.openAccountService = openAccountService;
         this.getAccountService = getAccountService;
+        this.depositService = depositService;
     }
 
     @PostMapping
@@ -49,6 +57,13 @@ public class AccountController {
         return ResponseEntity.ok(AccountResponse.from(account));
     }
 
+    @PostMapping("/{accountId}/deposits")
+    public ResponseEntity<AccountResponse> deposit(
+            @PathVariable UUID accountId, @Valid @RequestBody DepositRequest request) {
+        Account account = depositService.deposit(accountId, Money.of(request.amount(), request.currency()));
+        return ResponseEntity.ok(AccountResponse.from(account));
+    }
+
     /** Maps the use case's "not found" outcome to a 404 problem detail; scoped to this controller. */
     @ExceptionHandler(AccountNotFoundException.class)
     ProblemDetail handleAccountNotFound(AccountNotFoundException exception) {
@@ -61,5 +76,11 @@ public class AccountController {
     ProblemDetail handleConcurrencyConflict() {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.CONFLICT, "The account was changed by another request. Please retry.");
+    }
+
+    /** Maps a valid request that the account's business rules reject to a 422 problem detail. */
+    @ExceptionHandler({AccountNotActiveException.class, CurrencyMismatchException.class})
+    ProblemDetail handleRejectedByAccount(RuntimeException exception) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, exception.getMessage());
     }
 }

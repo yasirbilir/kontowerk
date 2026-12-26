@@ -200,3 +200,38 @@ Example `404` body (`application/problem+json`):
 ```json
 {"detail":"Account 00000000-0000-0000-0000-000000000000 was not found","status":404,"title":"Not Found"}
 ```
+
+## REST API: deposit money
+
+`POST /accounts/{accountId}/deposits` adds money to an existing account through `DepositService`
+and returns the updated account in the same JSON format as `POST /accounts`.
+
+A deposit is independent of the numbering described above. The IBAN is generated once, when the
+account is opened, and never changes; `DepositService` changes only the balance and uses neither
+`IbanGenerator` nor `AccountNumberSequence`.
+
+```bash
+curl -i -X POST http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/deposits \
+  -H 'Content-Type: application/json' \
+  -d '{"amount":25.50,"currency":"EUR"}'
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `amount` | JSON number | yes | positive, at most 12 integer digits and 2 decimal places; never rounded |
+| `currency` | string | yes | upper-case ISO 4217 code; must match the account's currency |
+
+| Status | When |
+|---|---|
+| `200 OK` | money deposited; the body contains the new balance |
+| `400 Bad Request` | `amount` or `currency` missing or invalid, malformed JSON, or `accountId` is not a valid UUID |
+| `404 Not Found` | no account with this id exists |
+| `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
+| `415 Unsupported Media Type` | request body is not `application/json` |
+| `422 Unprocessable Content` | the account is `FROZEN` or `CLOSED`, or has another currency |
+
+Example `422` body (`application/problem+json`):
+
+```json
+{"detail":"currency mismatch: account is in EUR but amount is in USD","status":422,"title":"Unprocessable Content"}
+```

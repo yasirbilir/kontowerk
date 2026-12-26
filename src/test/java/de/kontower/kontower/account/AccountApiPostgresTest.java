@@ -26,6 +26,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * The whole account module in the {@code postgres} profile: Spring wiring, Flyway and the
@@ -100,6 +101,56 @@ class AccountApiPostgresTest {
         assertThat(row.get("balance_currency")).isEqualTo("EUR");
         assertThat(row.get("status")).isEqualTo("ACTIVE");
         assertThat(row.get("version")).isEqualTo(0L);
+    }
+
+    @Test
+    void depositViaPostIsStoredInPostgresAndIncrementsTheVersion() throws Exception {
+        String accountId = openAccount();
+        assertThat(rowOf(accountId).get("version")).isEqualTo(0L);
+
+        postDeposit(accountId, "25.50", "EUR")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.balance").value(25.50));
+
+        Map<String, Object> row = rowOf(accountId);
+        assertThat((BigDecimal) row.get("balance_amount")).isEqualByComparingTo("25.50");
+        assertThat(row.get("balance_currency")).isEqualTo("EUR");
+        assertThat(row.get("version")).isEqualTo(1L);
+        mockMvc.perform(get("/accounts/{id}", accountId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.balance").value(25.50));
+    }
+
+    @Test
+    void rejectedDepositLeavesTheStoredRowUnchanged() throws Exception {
+        String accountId = openAccount();
+        Map<String, Object> before = rowOf(accountId);
+
+        postDeposit(accountId, "25.50", "USD").andExpect(status().is(422));
+
+        assertThat(rowOf(accountId)).isEqualTo(before);
+    }
+
+    private String openAccount() throws Exception {
+        String created = mockMvc.perform(post("/accounts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"customerId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(created, "$.accountId");
+    }
+
+    private ResultActions postDeposit(String accountId, String amount, String currency) throws Exception {
+        return mockMvc.perform(post("/accounts/{id}/deposits", accountId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"amount\":" + amount + ",\"currency\":\"" + currency + "\"}"));
+    }
+
+    private Map<String, Object> rowOf(String accountId) {
+        return jdbc.sql("SELECT balance_amount, balance_currency, status, version FROM account WHERE id = ?")
+                .param(UUID.fromString(accountId))
+                .query()
+                .singleRow();
     }
 
     @Test

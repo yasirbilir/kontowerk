@@ -37,6 +37,7 @@ and frameworks.
 
 - **Open an account:** `POST /accounts` creates an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
+- **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
 - **Money value object:** `BigDecimal` amounts, always two decimal places, banker's rounding (`HALF_EVEN`), no negative amounts, currency-safe `add` / `subtract`.
 - **German IBAN value object:** normalization (whitespace, upper case with `Locale.ROOT`) and full ISO 13616 MOD-97 validation.
 - **Account lifecycle:** `ACTIVE → FROZEN → CLOSED` with enforced rules: no deposits or withdrawals unless active, no overdraft, closing only with a zero balance.
@@ -55,7 +56,7 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService<br/>ports: AccountRepository, IbanGenerator,<br/>TransactionRunner"]
+        app["application<br/>OpenAccountService, GetAccountService, DepositService<br/>ports: AccountRepository, IbanGenerator,<br/>TransactionRunner"]
         domain["domain<br/>Account, Money, Iban, AccountStatus"]
         infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>DirectTransactionRunner, SpringTransactionRunner<br/>KontoWerkIbanGenerator, AccountConfiguration"]
     end
@@ -134,6 +135,7 @@ again by the `Iban` value object. The full explanation is in
 |---|---|---|---|
 | `POST` | `/accounts` | Open a new account for a customer | `201 Created` |
 | `GET` | `/accounts/{accountId}` | Get an account by id | `200 OK` |
+| `POST` | `/accounts/{accountId}/deposits` | Deposit money into an account | `200 OK` |
 
 ### Open an account
 
@@ -169,6 +171,30 @@ curl -i http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75
 
 The response has the same format as above.
 
+### Deposit money
+
+```bash
+curl -i -X POST http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/deposits \
+  -H 'Content-Type: application/json' \
+  -d '{"amount":25.50,"currency":"EUR"}'
+```
+
+The response is `200 OK` with the updated account:
+
+```json
+{
+  "accountId": "24855468-9f3c-4106-b31f-f843f3b65c75",
+  "customerId": "3f2c1a9e-8b4d-4e6f-9a12-5c7d8e9f0a1b",
+  "iban": "DE66100200300010000001",
+  "balance": 25.50,
+  "currency": "EUR",
+  "status": "ACTIVE"
+}
+```
+
+The amount must be positive, with at most 12 integer digits and 2 decimal places. More decimal
+places are rejected, never rounded.
+
 ### Errors
 
 Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details:
@@ -179,12 +205,20 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 
 | Status | When |
 |---|---|
-| `400 Bad Request` | missing or invalid `customerId`, malformed JSON, invalid UUID in the path |
+| `400 Bad Request` | missing or invalid `customerId`, `amount` or `currency`, malformed JSON, invalid UUID in the path |
 | `404 Not Found` | the account does not exist |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
+| `422 Unprocessable Content` | the request is valid, but the account rejects the deposit: it is `FROZEN` or `CLOSED`, or has another currency |
 
-No authentication is implemented yet; see the [roadmap](#roadmap).
+### Known limitations
+
+- **No authentication or authorization:** every client can read and change every account; see the [roadmap](#roadmap).
+- **No idempotency:** a repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
+  - `404` and `422`: the deposit was rejected and nothing was stored.
+  - `409`: an optimistic-locking conflict; nothing was stored. The request can be sent again, which reads the account again and recalculates the balance.
+  - Network errors and `500` responses with an unknown outcome: do not retry blindly, because the money may already have been added. Check the account first.
+- **No ledger:** only the current balance is stored; there is no history of account transactions.
 
 ## Getting started
 
@@ -238,13 +272,19 @@ credentials are stored in the repository.
 > `TransactionRunner` port: `SpringTransactionRunner` runs them in a database transaction in the
 > `postgres` profile, `DirectTransactionRunner` runs them directly in the default profile.
 
+`DirectTransactionRunner` has `synchronized` methods, so read-only and read-write use cases that
+share the same instance run one at a time and cannot overwrite each other's changes. This is only
+a lock inside one JVM: it is not a real transaction, cannot roll back and does not coordinate
+several application instances. In the `postgres` profile, optimistic locking detects concurrent
+changes instead and the losing request gets `409 Conflict`.
+
 ## Testing
 
 The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc, Testcontainers). They cover:
 
 - **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions.
-- **Application:** both use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
-- **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation and Spring wiring.
+- **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
+- **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases and Spring wiring.
 - **PostgreSQL:** Flyway migrations, JPA adapter, database sequence, transactions and optimistic locking against a real PostgreSQL in Docker.
 - **API:** end-to-end MockMvc tests for every endpoint, including all error responses.
 
@@ -258,10 +298,12 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [x] Validate the migrations against PostgreSQL with Testcontainers
 - [x] JPA persistence adapter and database-backed account-number sequence
 - [x] Transactional use cases with optimistic-locking conflicts reported as `409 Conflict`
+- [x] Deposits
 - [ ] PostgreSQL as the default profile
-- [ ] Deposits and withdrawals
+- [ ] Withdrawals
 - [ ] Customer module
 - [ ] Money transfers between accounts
+- [ ] Idempotent requests and an account transaction history (ledger)
 - [ ] Authentication and authorization
 
 ## Further documentation
