@@ -5,8 +5,8 @@
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 ![Spring Boot 4.2](https://img.shields.io/badge/Spring%20Boot-4.2-brightgreen)
 ![Maven](https://img.shields.io/badge/build-Maven-blue)
-![Tests](https://img.shields.io/badge/tests-152%20passing-success)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-migration%20in%20progress-lightgrey)
+![Tests](https://img.shields.io/badge/tests-JUnit%205%20%7C%20Testcontainers-success)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-blue)
 
 KontoWerk is a learning and portfolio project. It focuses on getting the fundamentals of a
 banking system right: money arithmetic without floating point, validated IBANs, explicit
@@ -35,7 +35,7 @@ and frameworks.
 
 ## Features
 
-- **Open an account:** `POST /accounts` creates an `ACTIVE` EUR account with a zero balance and a system-generated IBAN.
+- **Open an account:** `POST /accounts` creates an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
 - **Money value object:** `BigDecimal` amounts, always two decimal places, banker's rounding (`HALF_EVEN`), no negative amounts, currency-safe `add` / `subtract`.
 - **German IBAN value object:** normalization (whitespace, upper case with `Locale.ROOT`) and full ISO 13616 MOD-97 validation.
@@ -55,9 +55,9 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService<br/>ports: AccountRepository, IbanGenerator"]
+        app["application<br/>OpenAccountService, GetAccountService<br/>ports: AccountRepository, IbanGenerator,<br/>TransactionRunner"]
         domain["domain<br/>Account, Money, Iban, AccountStatus"]
-        infra["infrastructure<br/>InMemoryAccountRepository<br/>KontoWerkIbanGenerator, AccountConfiguration"]
+        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>DirectTransactionRunner, SpringTransactionRunner<br/>KontoWerkIbanGenerator, AccountConfiguration"]
     end
 
     api --> app
@@ -71,7 +71,7 @@ flowchart LR
 | `domain` | Entities, value objects and business rules | none, plain Java |
 | `application` | Use cases and the ports they need | none, plain Java |
 | `api` | HTTP endpoints, request/response DTOs, mapping | Spring Web, Bean Validation |
-| `infrastructure` | Adapters for the ports and Spring wiring | Spring, and soon JPA |
+| `infrastructure` | Adapters for the ports and Spring wiring | Spring, JPA, Flyway |
 
 ### Project structure
 
@@ -85,7 +85,7 @@ src/main/java/de/kontower/kontower
 │   └── infrastructure
 │       ├── config              Spring bean wiring
 │       ├── iban                account numbering and IBAN calculation
-│       └── persistence         in-memory repository adapter
+│       └── persistence         in-memory and PostgreSQL adapters, transactions
 └── shared                      reserved for code shared by several modules
 src/main/resources
 ├── application.properties              default profile (in-memory)
@@ -143,6 +143,13 @@ curl -i -X POST http://localhost:8080/accounts \
   -d '{"customerId":"3f2c1a9e-8b4d-4e6f-9a12-5c7d8e9f0a1b"}'
 ```
 
+The `Location` header contains the path of the new account:
+
+```http
+HTTP/1.1 201 Created
+Location: /accounts/24855468-9f3c-4106-b31f-f843f3b65c75
+```
+
 ```json
 {
   "accountId": "24855468-9f3c-4106-b31f-f843f3b65c75",
@@ -174,6 +181,7 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 |---|---|
 | `400 Bad Request` | missing or invalid `customerId`, malformed JSON, invalid UUID in the path |
 | `404 Not Found` | the account does not exist |
+| `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
 
 No authentication is implemented yet; see the [roadmap](#roadmap).
@@ -184,6 +192,7 @@ No authentication is implemented yet; see the [roadmap](#roadmap).
 
 - **JDK 21** (developed with Eclipse Temurin 21)
 - No local Maven installation is needed; the Maven wrapper (`./mvnw`) is included.
+- **Docker**, only for the tests: the PostgreSQL integration tests start a temporary database with Testcontainers. Running the application in the default profile does not need it.
 
 If your default JDK is not version 21, point `JAVA_HOME` to a JDK 21 installation first. On macOS:
 
@@ -205,12 +214,14 @@ The application starts on `http://localhost:8080` with in-memory persistence; no
 ./mvnw clean test
 ```
 
+Docker must be running; otherwise the PostgreSQL integration tests fail.
+
 ## Configuration and profiles
 
 | Profile | Activate with | Persistence |
 |---|---|---|
 | default | nothing | In memory. DataSource, JPA and Flyway are not started. Data is lost on restart. |
-| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); accounts are stored by the JPA adapter and account numbers come from the PostgreSQL sequence `account_number_serial_seq`. |
+| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); accounts are stored by the JPA adapter and account numbers come from the PostgreSQL sequence `account_number_serial_seq`. Each use case runs in one database transaction. |
 
 The `postgres` profile reads its connection settings from environment variables. No
 credentials are stored in the repository.
@@ -223,16 +234,18 @@ credentials are stored in the repository.
 
 > **Migration status:** the `postgres` profile is fully database-backed and covered by
 > integration tests against a real PostgreSQL (Testcontainers). The default profile is still
-> in-memory. Use cases do not yet run in a single transaction; that is required before
-> deposits and withdrawals are added.
+> in-memory and has no rollback. Use cases define their transaction boundary through the
+> `TransactionRunner` port: `SpringTransactionRunner` runs them in a database transaction in the
+> `postgres` profile, `DirectTransactionRunner` runs them directly in the default profile.
 
 ## Testing
 
-The project has **152 automated tests** (JUnit 5, AssertJ, Spring MockMvc). They cover:
+The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc, Testcontainers). They cover:
 
 - **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions.
-- **Application:** both use cases, with test doubles for the ports, including duplicate-IBAN retries and input validation.
+- **Application:** both use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
 - **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation and Spring wiring.
+- **PostgreSQL:** Flyway migrations, JPA adapter, database sequence, transactions and optimistic locking against a real PostgreSQL in Docker.
 - **API:** end-to-end MockMvc tests for every endpoint, including all error responses.
 
 ## Roadmap
@@ -244,8 +257,9 @@ The project has **152 automated tests** (JUnit 5, AssertJ, Spring MockMvc). They
 - [x] PostgreSQL, JPA and Flyway infrastructure with Flyway schema migrations
 - [x] Validate the migrations against PostgreSQL with Testcontainers
 - [x] JPA persistence adapter and database-backed account-number sequence
+- [x] Transactional use cases with optimistic-locking conflicts reported as `409 Conflict`
 - [ ] PostgreSQL as the default profile
-- [ ] Deposits and withdrawals with transactional use cases and optimistic locking
+- [ ] Deposits and withdrawals
 - [ ] Customer module
 - [ ] Money transfers between accounts
 - [ ] Authentication and authorization
