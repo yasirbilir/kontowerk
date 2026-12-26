@@ -1,6 +1,7 @@
 package de.kontower.kontower.account.infrastructure.config;
 
 import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
@@ -66,5 +67,10 @@ public class AccountConfiguration {
     @Bean
     GetAccountService getAccountService(AccountRepository accountRepository, TransactionRunner transactionRunner) {
         return new GetAccountService(accountRepository, transactionRunner);
+    }
+
+    @Bean
+    DepositService depositService(AccountRepository accountRepository, TransactionRunner transactionRunner) {
+        return new DepositService(accountRepository, transactionRunner);
     }
 }

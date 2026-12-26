@@ -3,6 +3,7 @@ package de.kontower.kontower.account.infrastructure.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
@@ -41,6 +42,7 @@ class AccountConfigurationTest {
         assertThat(context.getBeansOfType(IbanGenerator.class)).hasSize(1);
         assertThat(context.getBeansOfType(OpenAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
+        assertThat(context.getBeansOfType(DepositService.class)).hasSize(1);
     }
 
     @Test
