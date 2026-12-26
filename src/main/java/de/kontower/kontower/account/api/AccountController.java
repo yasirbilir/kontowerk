@@ -8,6 +8,7 @@ import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.domain.Account;
 import jakarta.validation.Valid;
+import java.net.URI;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -38,7 +39,8 @@ public class AccountController {
     @PostMapping
     public ResponseEntity<AccountResponse> openAccount(@Valid @RequestBody OpenAccountRequest request) {
         Account account = openAccountService.openAccount(request.customerId());
-        return ResponseEntity.status(HttpStatus.CREATED).body(AccountResponse.from(account));
+        return ResponseEntity.created(URI.create("/accounts/" + account.id()))
+                .body(AccountResponse.from(account));
     }
 
     @GetMapping("/{accountId}")

@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -97,6 +98,21 @@ class AccountControllerTest {
         assertThat(firstIban).isNotEqualTo(secondIban);
         assertThat(firstIban.substring(12)).isNotEqualTo(secondIban.substring(12));
         assertThat(firstAccountId).isNotEqualTo(secondAccountId);
+    }
+
+    @Test
+    void locationHeaderPointsToTheCreatedAccount() throws Exception {
+        MockHttpServletResponse created = postAccounts(body(UUID.randomUUID()))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse();
+        String createdJson = created.getContentAsString();
+        String accountId = JsonPath.read(createdJson, "$.accountId");
+        String location = created.getHeader("Location");
+
+        assertThat(location).isEqualTo("/accounts/" + accountId);
+        mockMvc.perform(get(location))
+                .andExpect(status().isOk())
+                .andExpect(content().string(createdJson));
     }
 
     // --- bad requests ---
