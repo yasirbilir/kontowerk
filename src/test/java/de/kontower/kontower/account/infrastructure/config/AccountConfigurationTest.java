@@ -10,6 +10,7 @@ import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.application.TransferRepository;
+import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
@@ -62,6 +63,7 @@ class AccountConfigurationTest {
         assertThat(context.getBeansOfType(OpenAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(DepositService.class)).hasSize(1);
+        assertThat(context.getBeansOfType(TransferService.class)).hasSize(1);
     }
 
     @Test

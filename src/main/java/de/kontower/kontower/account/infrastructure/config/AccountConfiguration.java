@@ -7,6 +7,7 @@ import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.application.TransferRepository;
+import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.InMemoryAccountNumberSequence;
@@ -14,6 +15,7 @@ import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.DirectTransactionRunner;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
+import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -81,5 +83,11 @@ public class AccountConfiguration {
     @Bean
     DepositService depositService(AccountRepository accountRepository, TransactionRunner transactionRunner) {
         return new DepositService(accountRepository, transactionRunner);
+    }
+
+    @Bean
+    TransferService transferService(AccountRepository accountRepository, TransferRepository transferRepository,
+            TransactionRunner transactionRunner) {
+        return new TransferService(accountRepository, transferRepository, transactionRunner, Clock.systemUTC());
     }
 }

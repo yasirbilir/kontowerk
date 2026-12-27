@@ -60,6 +60,20 @@ public final class Account {
     }
 
     /**
+     * Checks the transfer rules that concern only this account and changes nothing. This allows a
+     * caller to report problems of the sending account before it looks for the target.
+     *
+     * @throws AccountNotActiveException  if this account is not {@code ACTIVE}
+     * @throws CurrencyMismatchException  if {@code amount} is not in this account's currency
+     * @throws InsufficientFundsException if this account's balance is too low
+     */
+    public void requireCanTransfer(Money amount) {
+        requireActive("transfer");
+        requireValidAmount(amount);
+        requireSufficientFunds(amount);
+    }
+
+    /**
      * Moves {@code amount} from this account to {@code target}. Every rule is checked before the
      * first balance changes, so a rejected transfer changes neither account.
      *
@@ -75,9 +89,7 @@ public final class Account {
         if (id.equals(target.id) || iban.equals(target.iban)) {
             throw new SameAccountTransferException();
         }
-        requireActive("transfer");
-        requireValidAmount(amount);
-        requireSufficientFunds(amount);
+        requireCanTransfer(amount);
         if (target.status != AccountStatus.ACTIVE || !amount.currency().equals(target.balance.currency())) {
             throw new TargetAccountUnavailableException();
         }

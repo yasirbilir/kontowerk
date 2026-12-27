@@ -353,6 +353,21 @@ class AccountTest {
         assertThat(source.balance()).isEqualTo(eur("100.00"));
     }
 
+    @Test
+    void sourceRulesCanBeCheckedWithoutATarget() {
+        Account account = activeAccount("100.00");
+
+        account.requireCanTransfer(eur("100.00"));
+
+        assertThatThrownBy(() -> account.requireCanTransfer(eur("100.01")))
+                .isInstanceOf(InsufficientFundsException.class);
+        assertThatThrownBy(() -> account.requireCanTransfer(usd("1.00")))
+                .isInstanceOf(CurrencyMismatchException.class);
+        assertThatThrownBy(() -> frozenAccount("100.00").requireCanTransfer(eur("1.00")))
+                .isInstanceOf(AccountNotActiveException.class);
+        assertThat(account.balance()).isEqualTo(eur("100.00"));
+    }
+
     private static void assertRejectedTransfer(Account source, Account target, Money amount,
             Class<? extends Exception> expectedType, String expectedMessage) {
         Money sourceBefore = source.balance();
