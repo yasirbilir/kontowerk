@@ -119,6 +119,33 @@ class InMemoryAccountRepositoryTest {
         assertStored(account);
     }
 
+    // --- findByIban ---
+
+    @Test
+    void findsTheAccountWithTheGivenIban() {
+        Account account = account(UUID.randomUUID(), IBAN_A, "10.00");
+        repository.save(account);
+        repository.save(account(UUID.randomUUID(), IBAN_B, "20.00"));
+
+        assertThat(repository.findByIban(IBAN_A)).get().usingRecursiveComparison().isEqualTo(account);
+    }
+
+    @Test
+    void returnsEmptyForUnknownIban() {
+        repository.save(account(UUID.randomUUID(), IBAN_A, "0.00"));
+
+        assertThat(repository.findByIban(IBAN_B)).isEmpty();
+    }
+
+    @Test
+    void changingAnAccountFoundByIbanDoesNotChangeTheStoredOne() {
+        repository.save(account(UUID.randomUUID(), IBAN_A, "0.00"));
+
+        repository.findByIban(IBAN_A).orElseThrow().deposit(eur("50.00"));
+
+        assertThat(repository.findByIban(IBAN_A).orElseThrow().balance()).isEqualTo(eur("0.00"));
+    }
+
     // --- copies: only save() changes the stored state, as with a database ---
 
     @Test
@@ -179,5 +206,6 @@ class InMemoryAccountRepositoryTest {
         assertThatThrownBy(() -> repository.save(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> repository.existsByIban(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> repository.findById(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> repository.findByIban(null)).isInstanceOf(NullPointerException.class);
     }
 }

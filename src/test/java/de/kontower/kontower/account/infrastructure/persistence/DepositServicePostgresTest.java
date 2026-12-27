@@ -138,5 +138,10 @@ class DepositServicePostgresTest {
         public boolean existsByIban(Iban iban) {
             return delegate.existsByIban(iban);
         }
+
+        @Override
+        public Optional<Account> findByIban(Iban iban) {
+            return delegate.findByIban(iban);
+        }
     }
 }

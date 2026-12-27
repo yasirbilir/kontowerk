@@ -1,5 +1,6 @@
 package de.kontower.kontower.account.infrastructure.persistence;
 
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 
@@ -10,10 +11,10 @@ import org.springframework.data.jpa.repository.JpaRepository;
  * implement {@link de.kontower.kontower.account.application.AccountRepository} on top of it.
  * Package-private, because only that adapter in this package may use it.
  * <p>
- * {@link JpaRepository} already provides {@code findById} and {@code save}. The only addition
- * is {@link #existsByIban}, which Spring Data derives from the entity field {@code iban}.
- * It runs an existence query on the indexed {@code iban} column (unique constraint
- * {@code uk_account_iban}) and loads no entity.
+ * {@link JpaRepository} already provides {@code findById} and {@code save}. The additions are
+ * {@link #existsByIban}, which loads no entity, and {@link #findByIban}. Spring Data derives both
+ * from the entity field {@code iban}; they use the index of the unique constraint
+ * {@code uk_account_iban}.
  * <p>
  * Spring Data only creates this repository in the {@code postgres} profile; the default
  * profile excludes the JPA auto-configuration.
@@ -25,4 +26,7 @@ interface SpringDataAccountRepository extends JpaRepository<AccountJpaEntity, UU
      * normalized form as stored, i.e. {@code Iban.value()}.
      */
     boolean existsByIban(String iban);
+
+    /** Returns the row with exactly this IBAN, given in the same form as for {@link #existsByIban}. */
+    Optional<AccountJpaEntity> findByIban(String iban);
 }

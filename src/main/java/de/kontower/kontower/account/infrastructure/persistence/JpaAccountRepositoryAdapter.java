@@ -71,6 +71,12 @@ public class JpaAccountRepositoryAdapter implements AccountRepository {
         return repository.findById(id).map(mapper::toDomain);
     }
 
+    @Override
+    public Optional<Account> findByIban(Iban iban) {
+        Objects.requireNonNull(iban, "iban must not be null");
+        return repository.findByIban(iban.value()).map(mapper::toDomain);
+    }
+
     /** Copies the mutable state onto the stored row, which keeps its id, IBAN and version. */
     private AccountJpaEntity updatedRow(AccountJpaEntity stored, Account account) {
         if (!stored.getIban().equals(account.iban().value())) {

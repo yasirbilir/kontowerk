@@ -94,5 +94,10 @@ class GetAccountServiceTest {
         public Optional<Account> findById(UUID id) {
             return Optional.ofNullable(accounts.get(id));
         }
+
+        @Override
+        public Optional<Account> findByIban(Iban iban) {
+            return accounts.values().stream().filter(account -> account.iban().equals(iban)).findFirst();
+        }
     }
 }

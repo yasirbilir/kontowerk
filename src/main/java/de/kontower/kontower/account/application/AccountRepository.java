@@ -23,4 +23,7 @@ public interface AccountRepository {
 
     /** Returns the account with the given id, or an empty {@code Optional} if none is stored. */
     Optional<Account> findById(UUID id);
+
+    /** Returns the account with the given IBAN, or an empty {@code Optional} if none is stored. */
+    Optional<Account> findByIban(Iban iban);
 }

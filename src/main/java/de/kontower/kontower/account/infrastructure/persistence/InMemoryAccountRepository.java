@@ -54,6 +54,12 @@ public class InMemoryAccountRepository implements AccountRepository, InMemorySto
     }
 
     @Override
+    public synchronized Optional<Account> findByIban(Iban iban) {
+        Objects.requireNonNull(iban, "iban must not be null");
+        return Optional.ofNullable(accountIdsByIban.get(iban)).flatMap(this::findById);
+    }
+
+    @Override
     public synchronized Runnable snapshot() {
         Map<UUID, Account> savedAccounts = Map.copyOf(accountsById);
         Map<Iban, UUID> savedIbans = Map.copyOf(accountIdsByIban);

@@ -233,5 +233,11 @@ class OpenAccountServiceTest {
             recordCall();
             return saved.stream().filter(account -> account.id().equals(id)).findFirst();
         }
+
+        @Override
+        public Optional<Account> findByIban(Iban iban) {
+            recordCall();
+            return saved.stream().filter(account -> account.iban().equals(iban)).findFirst();
+        }
     }
 }
