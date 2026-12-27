@@ -235,3 +235,76 @@ Example `422` body (`application/problem+json`):
 ```json
 {"detail":"currency mismatch: account is in EUR but amount is in USD","status":422,"title":"Unprocessable Content"}
 ```
+
+## REST API: transfer money
+
+`POST /accounts/{accountId}/transfers` moves money from the account in the path to another KontoWerk
+account through `TransferService`. The target is found by its IBAN; other banks cannot be reached.
+Both balances and the transfer record are stored in one transaction.
+
+```bash
+curl -i -X POST http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/transfers \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 7c1f0c1e-6f0b-4f0e-9d55-0f6f7f0f2a11' \
+  -d '{"targetIban":"DE39100200300010000002","amount":25.50,"currency":"EUR"}'
+```
+
+| Header or field | Type | Required | Notes |
+|---|---|---|---|
+| `Idempotency-Key` (header) | UUID string | yes | created by the client, once per transfer; belongs to the source account |
+| `targetIban` | string | yes | valid German IBAN; spaces and lower case are allowed |
+| `amount` | JSON number | yes | positive, at most 12 integer digits and 2 decimal places; never rounded |
+| `currency` | string | yes | upper-case ISO 4217 code; must match both accounts |
+
+Response body:
+
+```json
+{
+  "transferId": "f9009826-17b8-4fdd-8798-c0deeb3f0a0c",
+  "direction": "OUTGOING",
+  "counterpartyIban": "DE39100200300010000002",
+  "amount": 25.50,
+  "currency": "EUR",
+  "executedAt": "2026-12-27T18:46:36.232910Z"
+}
+```
+
+| Status | When |
+|---|---|
+| `201 Created` | money transferred, or the same request was already carried out with this key; both give the same body |
+| `400 Bad Request` | header or field missing or invalid, malformed JSON, or `accountId` is not a valid UUID |
+| `404 Not Found` | the account in the path does not exist |
+| `409 Conflict` | the request conflicted with a concurrent change and stored nothing; send it again with the same key |
+| `415 Unsupported Media Type` | request body is not `application/json` |
+| `422 Unprocessable Content` | a rule rejects the transfer, see below |
+
+| `detail` of a `422` response | Meaning |
+|---|---|
+| `insufficient funds` | the balance of the source account is too low |
+| `cannot transfer: account is FROZEN` | the source account is not active; also with `CLOSED` |
+| `currency mismatch: account is in EUR but amount is in USD` | the source account has another currency |
+| `source and target account must be different` | `targetIban` is the IBAN of the source account |
+| `the target account cannot receive this transfer` | the target does not exist, is not active or has another currency; deliberately not specified |
+| `the idempotency key was already used for a different transfer` | same key, but another target, amount or currency |
+
+## REST API: list transfers
+
+`GET /accounts/{accountId}/transfers` returns the outgoing and incoming transfers of an account
+through `GetTransferHistoryService`, newest first, as a JSON array in the format above. Deposits are
+not included. Of the other account, only the IBAN is shown.
+
+```bash
+curl -i 'http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/transfers?page=0&size=20'
+```
+
+| Query parameter | Default | Allowed |
+|---|---|---|
+| `page` | `0` | `0` to `1000000` |
+| `size` | `20` | `1` to `100` |
+
+| Status | When |
+|---|---|
+| `200 OK` | list returned; `[]` if there are no transfers on this page |
+| `400 Bad Request` | `accountId`, `page` or `size` is invalid |
+| `404 Not Found` | no account with this id exists |
+| `409 Conflict` | the request conflicted with a concurrent change and can be retried |

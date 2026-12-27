@@ -38,6 +38,8 @@ and frameworks.
 - **Open an account:** `POST /accounts` creates an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
 - **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
+- **Transfer money:** `POST /accounts/{accountId}/transfers` moves money to another KontoWerk account, found by its IBAN. Both balances and the transfer record are stored together or not at all, and an idempotency key makes repeated requests safe.
+- **Transfer history:** `GET /accounts/{accountId}/transfers` lists outgoing and incoming transfers, newest first.
 - **Money value object:** `BigDecimal` amounts, always two decimal places, banker's rounding (`HALF_EVEN`), no negative amounts, currency-safe `add` / `subtract`.
 - **German IBAN value object:** normalization (whitespace, upper case with `Locale.ROOT`) and full ISO 13616 MOD-97 validation.
 - **Account lifecycle:** `ACTIVE → FROZEN → CLOSED` with enforced rules: no deposits or withdrawals unless active, no overdraft, closing only with a zero balance.
@@ -56,9 +58,9 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService, DepositService<br/>ports: AccountRepository, IbanGenerator,<br/>TransactionRunner"]
-        domain["domain<br/>Account, Money, Iban, AccountStatus"]
-        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>DirectTransactionRunner, SpringTransactionRunner<br/>KontoWerkIbanGenerator, AccountConfiguration"]
+        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, TransferRepository,<br/>IbanGenerator, TransactionRunner"]
+        domain["domain<br/>Account, Transfer, Money, Iban, AccountStatus"]
+        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>DirectTransactionRunner, SpringTransactionRunner<br/>KontoWerkIbanGenerator, AccountConfiguration"]
     end
 
     api --> app
@@ -82,7 +84,7 @@ src/main/java/de/kontower/kontower
 ├── account
 │   ├── api                     REST controller, request/response DTOs
 │   ├── application             use cases, ports, application exceptions
-│   ├── domain                  Account, AccountStatus, Money, Iban
+│   ├── domain                  Account, AccountStatus, Transfer, Money, Iban
 │   └── infrastructure
 │       ├── config              Spring bean wiring
 │       ├── iban                account numbering and IBAN calculation
@@ -94,7 +96,8 @@ src/main/resources
 └── db/migration                        Flyway migrations
 ```
 
-Planned modules such as `customer` and `transfer` will follow the same layout.
+Planned modules such as `customer` will follow the same layout. Transfers are part of the `account`
+module, because a transfer changes two accounts in one transaction.
 
 ## Domain model
 
@@ -110,7 +113,8 @@ stateDiagram-v2
 ```
 
 - Deposits and withdrawals are only allowed while the account is `ACTIVE`.
-- A withdrawal can never make the balance negative.
+- A withdrawal or transfer can never make the balance negative.
+- A transfer needs two different `ACTIVE` accounts in the same currency. All rules are checked before the first balance changes.
 - `CLOSED` is final. Freezing a frozen account and closing a closed account do nothing.
 - Account identity is based only on its id, so balance and status changes do not affect equality.
 
@@ -136,6 +140,8 @@ again by the `Iban` value object. The full explanation is in
 | `POST` | `/accounts` | Open a new account for a customer | `201 Created` |
 | `GET` | `/accounts/{accountId}` | Get an account by id | `200 OK` |
 | `POST` | `/accounts/{accountId}/deposits` | Deposit money into an account | `200 OK` |
+| `POST` | `/accounts/{accountId}/transfers` | Transfer money to another account | `201 Created` |
+| `GET` | `/accounts/{accountId}/transfers` | List the transfers of an account | `200 OK` |
 
 ### Open an account
 
@@ -195,6 +201,45 @@ The response is `200 OK` with the updated account:
 The amount must be positive, with at most 12 integer digits and 2 decimal places. More decimal
 places are rejected, never rounded.
 
+### Transfer money
+
+The account in the path sends the money; the receiving account is given by its IBAN. The
+`Idempotency-Key` header is required: a UUID that the client creates once per transfer.
+
+```bash
+curl -i -X POST http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/transfers \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 7c1f0c1e-6f0b-4f0e-9d55-0f6f7f0f2a11' \
+  -d '{"targetIban":"DE39100200300010000002","amount":25.50,"currency":"EUR"}'
+```
+
+The response is `201 Created`:
+
+```json
+{
+  "transferId": "f9009826-17b8-4fdd-8798-c0deeb3f0a0c",
+  "direction": "OUTGOING",
+  "counterpartyIban": "DE39100200300010000002",
+  "amount": 25.50,
+  "currency": "EUR",
+  "executedAt": "2026-12-27T18:46:36.232910Z"
+}
+```
+
+**Repeating a request.** The same key with the same content returns the first transfer again, and the
+money moves only once. After a `409`, a network error or a `500`, send the same request again **with
+the same key**; a new key means a new transfer. The same key with different content is rejected with
+`422`. Rejected transfers are not stored, so their key can be used again.
+
+### List transfers
+
+```bash
+curl -i 'http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/transfers?page=0&size=20'
+```
+
+The response is a list in the format above, newest first. `direction` is `OUTGOING` for sent and
+`INCOMING` for received money. `size` is at most 100. Deposits are not included.
+
 ### Errors
 
 Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details:
@@ -205,20 +250,25 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 
 | Status | When |
 |---|---|
-| `400 Bad Request` | missing or invalid `customerId`, `amount` or `currency`, malformed JSON, invalid UUID in the path |
-| `404 Not Found` | the account does not exist |
+| `400 Bad Request` | missing or invalid `customerId`, `amount`, `currency`, `targetIban` or `Idempotency-Key`, invalid `page` or `size`, malformed JSON, invalid UUID in the path |
+| `404 Not Found` | the account in the path does not exist |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
-| `422 Unprocessable Content` | the request is valid, but the account rejects the deposit: it is `FROZEN` or `CLOSED`, or has another currency |
+| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
+
+An unknown, inactive or otherwise unusable target account always gives the same `422` answer, so the
+response does not reveal the state of someone else's account.
 
 ### Known limitations
 
-- **No authentication or authorization:** every client can read and change every account; see the [roadmap](#roadmap).
-- **No idempotency:** a repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
+- **No authentication or authorization:** every client can read every account and transfer money from it; see the [roadmap](#roadmap).
+- **No idempotency for deposits:** unlike transfers, deposits have no idempotency key. A repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
   - `404` and `422`: the deposit was rejected and nothing was stored.
   - `409`: an optimistic-locking conflict; nothing was stored. The request can be sent again, which reads the account again and recalculates the balance.
   - Network errors and `500` responses with an unknown outcome: do not retry blindly, because the money may already have been added. Check the account first.
-- **No ledger:** only the current balance is stored; there is no history of account transactions.
+- **No ledger:** transfers are recorded, deposits are not, so a balance cannot be recalculated from the history.
+- **KontoWerk accounts only:** there is no connection to other banks or to SEPA.
+- **Moving pages:** a transfer made while a client reads the history page by page shifts the following pages.
 
 ## Getting started
 
@@ -255,7 +305,7 @@ Docker must be running; otherwise the PostgreSQL integration tests fail.
 | Profile | Activate with | Persistence |
 |---|---|---|
 | default | nothing | In memory. DataSource, JPA and Flyway are not started. Data is lost on restart. |
-| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); accounts are stored by the JPA adapter and account numbers come from the PostgreSQL sequence `account_number_serial_seq`. Each use case runs in one database transaction. |
+| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); accounts and transfers are stored by the JPA adapters and account numbers come from the PostgreSQL sequence `account_number_serial_seq`. Each use case runs in one database transaction. |
 
 The `postgres` profile reads its connection settings from environment variables. No
 credentials are stored in the repository.
@@ -268,15 +318,27 @@ credentials are stored in the repository.
 
 > **Migration status:** the `postgres` profile is fully database-backed and covered by
 > integration tests against a real PostgreSQL (Testcontainers). The default profile is still
-> in-memory and has no rollback. Use cases define their transaction boundary through the
+> in-memory and loses its data on restart. Use cases define their transaction boundary through the
 > `TransactionRunner` port: `SpringTransactionRunner` runs them in a database transaction in the
 > `postgres` profile, `DirectTransactionRunner` runs them directly in the default profile.
 
-`DirectTransactionRunner` has `synchronized` methods, so read-only and read-write use cases that
-share the same instance run one at a time and cannot overwrite each other's changes. This is only
-a lock inside one JVM: it is not a real transaction, cannot roll back and does not coordinate
-several application instances. In the `postgres` profile, optimistic locking detects concurrent
-changes instead and the losing request gets `409 Conflict`.
+`DirectTransactionRunner` has `synchronized` methods, so use cases run one at a time and cannot
+overwrite each other's changes. It takes a snapshot of the in-memory repositories before a
+read-write use case and restores it if the use case fails. This works only inside one JVM and does
+not coordinate several application instances.
+
+### Concurrent transfers in PostgreSQL
+
+Two different problems can occur when transfers run at the same time:
+
+| | Lost update | Deadlock |
+|---|---|---|
+| Problem | a transfer calculates with a balance that has changed meanwhile | A to B and B to A each hold one row and wait for the other |
+| Prevented by | optimistic locking (`version` column) | a fixed order: the account with the lower id is always saved first |
+| Why the other one is not enough | the order does not notice outdated data | the version check does not prevent waiting |
+| If it happens anyway | rollback, `409 Conflict` | PostgreSQL cancels one transaction: rollback, `409 Conflict` |
+
+Every use case that changes several accounts must save them in this order.
 
 ## Testing
 
@@ -284,8 +346,8 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 
 - **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions.
 - **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
-- **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases and Spring wiring.
-- **PostgreSQL:** Flyway migrations, JPA adapter, database sequence, transactions and optimistic locking against a real PostgreSQL in Docker.
+- **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases with rollback and Spring wiring.
+- **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers, rollback and deadlocks against a real PostgreSQL in Docker.
 - **API:** end-to-end MockMvc tests for every endpoint, including all error responses.
 
 ## Roadmap
@@ -299,11 +361,11 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [x] JPA persistence adapter and database-backed account-number sequence
 - [x] Transactional use cases with optimistic-locking conflicts reported as `409 Conflict`
 - [x] Deposits
+- [x] Idempotent transfers between accounts, with a transfer history
 - [ ] PostgreSQL as the default profile
 - [ ] Withdrawals
 - [ ] Customer module
-- [ ] Money transfers between accounts
-- [ ] Idempotent requests and an account transaction history (ledger)
+- [ ] Idempotent deposits and a complete account transaction history (ledger)
 - [ ] Authentication and authorization
 
 ## Further documentation
