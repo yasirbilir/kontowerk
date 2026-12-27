@@ -66,6 +66,31 @@ class InMemoryTransferRepositoryTest {
     }
 
     @Test
+    void historyContainsOutgoingAndIncomingTransfersNewestFirst() {
+        Instant start = Instant.parse("2026-12-27T10:00:00Z");
+        UUID other = UUID.randomUUID();
+        Transfer oldest = transfer(SOURCE_ID, other, start);
+        Transfer middle = transfer(other, SOURCE_ID, start.plusSeconds(1));
+        Transfer newest = transfer(SOURCE_ID, other, start.plusSeconds(2));
+        repository.save(middle);
+        repository.save(newest);
+        repository.save(oldest);
+        repository.save(transfer(other, UUID.randomUUID(), start.plusSeconds(3)));
+
+        assertThat(repository.findByAccountId(SOURCE_ID, 0, 20)).containsExactly(newest, middle, oldest);
+        assertThat(repository.findByAccountId(SOURCE_ID, 0, 2)).containsExactly(newest, middle);
+        assertThat(repository.findByAccountId(SOURCE_ID, 1, 2)).containsExactly(oldest);
+        assertThat(repository.findByAccountId(SOURCE_ID, 1_000_000, 100)).isEmpty();
+        assertThat(repository.findByAccountId(UUID.randomUUID(), 0, 20)).isEmpty();
+    }
+
+    private static Transfer transfer(UUID sourceId, UUID targetId, Instant executedAt) {
+        return new Transfer(UUID.randomUUID(), sourceId, Iban.of("DE66100200300010000001"),
+                targetId, Iban.of("DE39100200300010000002"),
+                Money.of(BigDecimal.TEN, Currency.getInstance("EUR")), executedAt, UUID.randomUUID());
+    }
+
+    @Test
     void restoringASnapshotRemovesLaterTransfers() {
         Transfer existing = transfer(SOURCE_ID, KEY);
         repository.save(existing);
@@ -82,6 +107,7 @@ class InMemoryTransferRepositoryTest {
     @Test
     void rejectsNullArguments() {
         assertThatThrownBy(() -> repository.save(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> repository.findByAccountId(null, 0, 20)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> repository.findByIdempotencyKey(null, KEY)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> repository.findByIdempotencyKey(SOURCE_ID, null))
                 .isInstanceOf(NullPointerException.class);

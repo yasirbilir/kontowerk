@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
+import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
@@ -64,6 +65,7 @@ class AccountConfigurationTest {
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(DepositService.class)).hasSize(1);
         assertThat(context.getBeansOfType(TransferService.class)).hasSize(1);
+        assertThat(context.getBeansOfType(GetTransferHistoryService.class)).hasSize(1);
     }
 
     @Test

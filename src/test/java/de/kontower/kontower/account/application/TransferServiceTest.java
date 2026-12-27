@@ -319,5 +319,10 @@ class TransferServiceTest {
                             && transfer.idempotencyKey().equals(idempotencyKey))
                     .findFirst();
         }
+
+        @Override
+        public List<Transfer> findByAccountId(UUID accountId, int page, int size) {
+            throw new UnsupportedOperationException();
+        }
     }
 }

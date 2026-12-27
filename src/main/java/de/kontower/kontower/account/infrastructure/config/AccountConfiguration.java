@@ -3,6 +3,7 @@ package de.kontower.kontower.account.infrastructure.config;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
+import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
@@ -89,5 +90,11 @@ public class AccountConfiguration {
     TransferService transferService(AccountRepository accountRepository, TransferRepository transferRepository,
             TransactionRunner transactionRunner) {
         return new TransferService(accountRepository, transferRepository, transactionRunner, Clock.systemUTC());
+    }
+
+    @Bean
+    GetTransferHistoryService getTransferHistoryService(AccountRepository accountRepository,
+            TransferRepository transferRepository, TransactionRunner transactionRunner) {
+        return new GetTransferHistoryService(accountRepository, transferRepository, transactionRunner);
     }
 }

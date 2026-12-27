@@ -3,10 +3,12 @@ package de.kontower.kontower.account.infrastructure.persistence;
 import de.kontower.kontower.account.application.ConcurrencyConflictException;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.domain.Transfer;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
 
 /**
  * PostgreSQL implementation of the {@link TransferRepository} port.
@@ -47,5 +49,13 @@ public class JpaTransferRepositoryAdapter implements TransferRepository {
         Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
         return repository.findBySourceAccountIdAndIdempotencyKey(sourceAccountId, idempotencyKey)
                 .map(mapper::toDomain);
+    }
+
+    @Override
+    public List<Transfer> findByAccountId(UUID accountId, int page, int size) {
+        Objects.requireNonNull(accountId, "accountId must not be null");
+        return repository.findHistory(accountId, PageRequest.of(page, size)).stream()
+                .map(mapper::toDomain)
+                .toList();
     }
 }

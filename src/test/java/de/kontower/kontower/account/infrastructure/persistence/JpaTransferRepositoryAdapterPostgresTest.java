@@ -13,7 +13,9 @@ import de.kontower.kontower.account.domain.Transfer;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Currency;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -139,6 +141,48 @@ class JpaTransferRepositoryAdapterPostgresTest {
         assertThat(storedTransfers()).isZero();
     }
 
+    @Test
+    void historyContainsOutgoingAndIncomingTransfersNewestFirst() {
+        Instant start = Instant.parse("2026-12-27T10:00:00Z");
+        Account other = openAccountService.openAccount(UUID.randomUUID());
+        Transfer oldest = transfer(source, target, start);
+        Transfer middle = transfer(target, source, start.plusSeconds(1));
+        Transfer newest = transfer(source, other, start.plusSeconds(2));
+        repository.save(middle);
+        repository.save(newest);
+        repository.save(oldest);
+        repository.save(transfer(target, other, start.plusSeconds(3)));
+
+        assertThat(repository.findByAccountId(source.id(), 0, 20)).containsExactly(newest, middle, oldest);
+        assertThat(repository.findByAccountId(source.id(), 0, 2)).containsExactly(newest, middle);
+        assertThat(repository.findByAccountId(source.id(), 1, 2)).containsExactly(oldest);
+        assertThat(repository.findByAccountId(source.id(), 1_000_000, 100)).isEmpty();
+    }
+
+    /** With equal times, the id decides, so no transfer appears on two pages or on none. */
+    @Test
+    void transfersWithTheSameTimeArePagedWithoutGapsOrDuplicates() {
+        Instant sameTime = Instant.parse("2026-12-27T10:00:00Z");
+        List<Transfer> saved = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            Transfer transfer = transfer(source, target, sameTime);
+            repository.save(transfer);
+            saved.add(transfer);
+        }
+
+        List<Transfer> paged = new ArrayList<>();
+        for (int page = 0; page < 4; page++) {
+            paged.addAll(repository.findByAccountId(source.id(), page, 2));
+        }
+
+        assertThat(paged).containsExactlyInAnyOrderElementsOf(saved);
+    }
+
+    private static Transfer transfer(Account source, Account target, Instant executedAt) {
+        return new Transfer(UUID.randomUUID(), source.id(), source.iban(), target.id(), target.iban(),
+                Money.of(BigDecimal.TEN, Currency.getInstance("EUR")), executedAt, UUID.randomUUID());
+    }
+
     // --- CHECK constraints: direct SQL cannot break the domain rules either ---
 
     @Test
@@ -170,6 +214,8 @@ class JpaTransferRepositoryAdapterPostgresTest {
                 .isInstanceOf(NullPointerException.class).hasMessage("sourceAccountId must not be null");
         assertThatThrownBy(() -> repository.findByIdempotencyKey(source.id(), null))
                 .isInstanceOf(NullPointerException.class).hasMessage("idempotencyKey must not be null");
+        assertThatThrownBy(() -> repository.findByAccountId(null, 0, 20))
+                .isInstanceOf(NullPointerException.class).hasMessage("accountId must not be null");
     }
 
     private int storedTransfers() {

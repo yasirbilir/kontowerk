@@ -11,9 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import de.kontower.kontower.account.application.ConcurrencyConflictException;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
+import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
+import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
+import java.time.Clock;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
@@ -29,11 +33,14 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class AccountControllerConflictTest {
 
     private final InMemoryAccountRepository repository = new InMemoryAccountRepository();
+    private final InMemoryTransferRepository transfers = new InMemoryTransferRepository();
     private final TransactionRunner conflicting = new ConflictingTransactionRunner();
     private final MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AccountController(
             new OpenAccountService(repository, () -> null, conflicting),
             new GetAccountService(repository, conflicting),
-            new DepositService(repository, conflicting))).build();
+            new DepositService(repository, conflicting),
+            new TransferService(repository, transfers, conflicting, Clock.systemUTC()),
+            new GetTransferHistoryService(repository, transfers, conflicting))).build();
 
     @Test
     void conflictOnPostReturns409ProblemDetail() throws Exception {
@@ -52,6 +59,19 @@ class AccountControllerConflictTest {
         expectConflict(mockMvc.perform(post("/accounts/{accountId}/deposits", UUID.randomUUID())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"amount\":10.00,\"currency\":\"EUR\"}")));
+    }
+
+    @Test
+    void conflictOnTransferReturns409ProblemDetail() throws Exception {
+        expectConflict(mockMvc.perform(post("/accounts/{accountId}/transfers", UUID.randomUUID())
+                .header("Idempotency-Key", UUID.randomUUID())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetIban\":\"DE89370400440532013000\",\"amount\":10.00,\"currency\":\"EUR\"}")));
+    }
+
+    @Test
+    void conflictOnTransferHistoryReturns409ProblemDetail() throws Exception {
+        expectConflict(mockMvc.perform(get("/accounts/{accountId}/transfers", UUID.randomUUID())));
     }
 
     private static void expectConflict(ResultActions response) throws Exception {

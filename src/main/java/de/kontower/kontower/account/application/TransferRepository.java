@@ -1,6 +1,7 @@
 package de.kontower.kontower.account.application;
 
 import de.kontower.kontower.account.domain.Transfer;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -25,4 +26,13 @@ public interface TransferRepository {
      * transfer of another source account.
      */
     Optional<Transfer> findByIdempotencyKey(UUID sourceAccountId, UUID idempotencyKey);
+
+    /**
+     * Returns one page of the account's outgoing and incoming transfers, newest first. An account
+     * without transfers, or a page after the last one, gives an empty list.
+     *
+     * @param page page number, starting at 0
+     * @param size maximum number of transfers per page, at least 1
+     */
+    List<Transfer> findByAccountId(UUID accountId, int page, int size);
 }

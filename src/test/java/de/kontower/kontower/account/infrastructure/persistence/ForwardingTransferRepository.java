@@ -2,6 +2,7 @@ package de.kontower.kontower.account.infrastructure.persistence;
 
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.domain.Transfer;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -22,5 +23,10 @@ class ForwardingTransferRepository implements TransferRepository {
     @Override
     public Optional<Transfer> findByIdempotencyKey(UUID sourceAccountId, UUID idempotencyKey) {
         return delegate.findByIdempotencyKey(sourceAccountId, idempotencyKey);
+    }
+
+    @Override
+    public List<Transfer> findByAccountId(UUID accountId, int page, int size) {
+        return delegate.findByAccountId(accountId, page, size);
     }
 }
