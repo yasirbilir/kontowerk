@@ -11,6 +11,7 @@ import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryStore;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
@@ -54,6 +55,7 @@ class AccountApiPostgresTest {
         assertThat(repositories).containsOnlyKeys("accountRepository");
         assertThat(repositories.get("accountRepository")).isInstanceOf(JpaAccountRepositoryAdapter.class);
         assertThat(context.getBeansOfType(InMemoryAccountRepository.class)).isEmpty();
+        assertThat(context.getBeansOfType(InMemoryStore.class)).isEmpty();
         assertThat(context.getBeansOfType(OpenAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
     }

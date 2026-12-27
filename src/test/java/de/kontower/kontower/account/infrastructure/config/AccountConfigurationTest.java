@@ -1,6 +1,7 @@
 package de.kontower.kontower.account.infrastructure.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositService;
@@ -17,6 +18,7 @@ import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRe
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
 import jakarta.persistence.EntityManagerFactory;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -33,6 +35,12 @@ class AccountConfigurationTest {
 
     @Autowired
     private OpenAccountService openAccountService;
+
+    @Autowired
+    private AccountRepository accountRepository;
+
+    @Autowired
+    private TransactionRunner transactionRunner;
 
     @Test
     void wiresExactlyOneBeanPerAccountComponent() {
@@ -51,6 +59,19 @@ class AccountConfigurationTest {
         assertThat(context.getBean(AccountRepository.class)).isInstanceOf(InMemoryAccountRepository.class);
         assertThat(context.getBean(AccountNumberSequence.class)).isInstanceOf(InMemoryAccountNumberSequence.class);
         assertThat(context.getBean(TransactionRunner.class)).isInstanceOf(DirectTransactionRunner.class);
+    }
+
+    @Test
+    void failedUseCaseIsRolledBackInTheInMemoryRepository() {
+        AtomicReference<Account> opened = new AtomicReference<>();
+
+        assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
+            opened.set(openAccountService.openAccount(UUID.randomUUID()));
+            throw new IllegalStateException("later step failed");
+        })).hasMessage("later step failed");
+
+        assertThat(accountRepository.findById(opened.get().id())).isEmpty();
+        assertThat(accountRepository.existsByIban(opened.get().iban())).isFalse();
     }
 
     @Test

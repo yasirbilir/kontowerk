@@ -36,7 +36,7 @@ public class AccountConfiguration {
 
     @Bean
     @Profile("!postgres")
-    AccountRepository accountRepository() {
+    InMemoryAccountRepository accountRepository() {
         return new InMemoryAccountRepository();
     }
 
@@ -48,8 +48,8 @@ public class AccountConfiguration {
 
     @Bean
     @Profile("!postgres")
-    TransactionRunner transactionRunner() {
-        return new DirectTransactionRunner();
+    TransactionRunner transactionRunner(InMemoryAccountRepository accountRepository) {
+        return new DirectTransactionRunner(accountRepository);
     }
 
     @Bean
