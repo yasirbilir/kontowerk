@@ -8,7 +8,7 @@ import java.util.UUID;
  * <p>
  * Identity is defined solely by {@link #id()}. {@code id}, {@code customerId} and {@code iban}
  * never change; {@code balance} and {@code status} change only through the domain methods
- * {@link #deposit}, {@link #withdraw}, {@link #freeze} and {@link #close}.
+ * {@link #deposit}, {@link #withdraw}, {@link #transferTo}, {@link #freeze} and {@link #close}.
  * <p>
  * Status transitions:
  * <pre>
@@ -21,8 +21,10 @@ import java.util.UUID;
  * <p>
  * Rule violations caused by the account's current state throw {@link IllegalStateException};
  * invalid arguments throw {@link IllegalArgumentException}; null arguments throw
- * {@link NullPointerException}. Two violations have their own subtypes:
- * {@link AccountNotActiveException} and {@link CurrencyMismatchException}.
+ * {@link NullPointerException}. Violations that callers need to tell apart have their own
+ * subtypes: {@link AccountNotActiveException}, {@link CurrencyMismatchException},
+ * {@link InsufficientFundsException}, {@link SameAccountTransferException} and
+ * {@link TargetAccountUnavailableException}.
  */
 public final class Account {
 
@@ -53,12 +55,37 @@ public final class Account {
     public void withdraw(Money amount) {
         requireActive("withdraw");
         requireValidAmount(amount);
-        if (balance.amount().compareTo(amount.amount()) < 0) {
-            throw new IllegalStateException(
-                    "insufficient funds: balance " + balance.amount().toPlainString()
-                            + ", requested " + amount.amount().toPlainString());
-        }
+        requireSufficientFunds(amount);
         balance = balance.subtract(amount);
+    }
+
+    /**
+     * Moves {@code amount} from this account to {@code target}. Every rule is checked before the
+     * first balance changes, so a rejected transfer changes neither account.
+     *
+     * @throws SameAccountTransferException      if {@code target} is this account
+     * @throws AccountNotActiveException         if this account is not {@code ACTIVE}
+     * @throws CurrencyMismatchException         if {@code amount} is not in this account's currency
+     * @throws InsufficientFundsException        if this account's balance is too low
+     * @throws TargetAccountUnavailableException if {@code target} is not {@code ACTIVE} or has
+     *                                           another currency
+     */
+    public void transferTo(Account target, Money amount) {
+        Objects.requireNonNull(target, "target must not be null");
+        if (id.equals(target.id) || iban.equals(target.iban)) {
+            throw new SameAccountTransferException();
+        }
+        requireActive("transfer");
+        requireValidAmount(amount);
+        requireSufficientFunds(amount);
+        if (target.status != AccountStatus.ACTIVE || !amount.currency().equals(target.balance.currency())) {
+            throw new TargetAccountUnavailableException();
+        }
+
+        Money newSourceBalance = balance.subtract(amount);
+        Money newTargetBalance = target.balance.add(amount);
+        balance = newSourceBalance;
+        target.balance = newTargetBalance;
     }
 
     public void freeze() {
@@ -114,6 +141,12 @@ public final class Account {
         }
         if (isZero(amount)) {
             throw new IllegalArgumentException("amount must be positive");
+        }
+    }
+
+    private void requireSufficientFunds(Money amount) {
+        if (balance.amount().compareTo(amount.amount()) < 0) {
+            throw new InsufficientFundsException();
         }
     }
 
