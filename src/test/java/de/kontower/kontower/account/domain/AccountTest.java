@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.util.Currency;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -14,9 +15,15 @@ class AccountTest {
     private static final Currency USD = Currency.getInstance("USD");
     /** Public example IBAN, not a real personal account. */
     private static final Iban IBAN = Iban.of("DE89370400440532013000");
+    /** Fictional KontoWerk IBAN, used for the receiving account of a transfer. */
+    private static final Iban TARGET_IBAN = Iban.of("DE66100200300010000001");
 
     private static Money eur(String amount) {
         return Money.of(new BigDecimal(amount), EUR);
+    }
+
+    private static Money usd(String amount) {
+        return Money.of(new BigDecimal(amount), USD);
     }
 
     private static Account activeAccount(String balance) {
@@ -33,6 +40,10 @@ class AccountTest {
         Account account = activeAccount("0.00");
         account.close();
         return account;
+    }
+
+    private static Account targetAccount(Money balance, AccountStatus status) {
+        return new Account(UUID.randomUUID(), UUID.randomUUID(), TARGET_IBAN, balance, status);
     }
 
     // --- creation ---
@@ -222,6 +233,16 @@ class AccountTest {
     }
 
     @Test
+    void withdrawalExceedingBalanceThrowsInsufficientFundsWithoutRevealingTheBalance() {
+        Account account = activeAccount("100.00");
+
+        assertThatThrownBy(() -> account.withdraw(eur("100.01")))
+                .isInstanceOf(InsufficientFundsException.class)
+                .hasMessage("insufficient funds");
+        assertThat(account.balance()).isEqualTo(eur("100.00"));
+    }
+
+    @Test
     void rejectsWithdrawalWithWrongCurrency() {
         Account account = activeAccount("100.00");
 
@@ -236,6 +257,128 @@ class AccountTest {
         assertThatThrownBy(() -> activeAccount("100.00").withdraw(eur("0.00")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("positive");
+    }
+
+    // --- transferTo ---
+
+    @Test
+    void transferMovesTheAmountFromSourceToTarget() {
+        Account source = activeAccount("100.00");
+        Account target = targetAccount(eur("20.00"), AccountStatus.ACTIVE);
+
+        source.transferTo(target, eur("30.25"));
+
+        assertThat(source.balance()).isEqualTo(eur("69.75"));
+        assertThat(target.balance()).isEqualTo(eur("50.25"));
+    }
+
+    @Test
+    void transferOfTheEntireBalanceLeavesZero() {
+        Account source = activeAccount("100.00");
+        Account target = targetAccount(eur("0.00"), AccountStatus.ACTIVE);
+
+        source.transferTo(target, eur("100.00"));
+
+        assertThat(source.balance()).isEqualTo(eur("0.00"));
+        assertThat(target.balance()).isEqualTo(eur("100.00"));
+    }
+
+    @Test
+    void transferExceedingTheBalanceChangesNeitherAccount() {
+        assertRejectedTransfer(activeAccount("100.00"), targetAccount(eur("20.00"), AccountStatus.ACTIVE),
+                eur("100.01"), InsufficientFundsException.class, "insufficient funds");
+    }
+
+    @Test
+    void transferFromFrozenOrClosedAccountChangesNeitherAccount() {
+        assertRejectedTransfer(frozenAccount("100.00"), targetAccount(eur("20.00"), AccountStatus.ACTIVE),
+                eur("10.00"), AccountNotActiveException.class, "cannot transfer: account is FROZEN");
+        assertRejectedTransfer(closedAccount(), targetAccount(eur("20.00"), AccountStatus.ACTIVE),
+                eur("10.00"), AccountNotActiveException.class, "cannot transfer: account is CLOSED");
+    }
+
+    @Test
+    void transferInAnotherCurrencyThanTheSourceChangesNeitherAccount() {
+        assertRejectedTransfer(activeAccount("100.00"), targetAccount(usd("20.00"), AccountStatus.ACTIVE),
+                usd("10.00"), CurrencyMismatchException.class,
+                "currency mismatch: account is in EUR but amount is in USD");
+    }
+
+    /** One message for every problem with the target, so the sender learns nothing about that account. */
+    @Test
+    void unusableTargetAlwaysGivesTheSameMessageAndChangesNeitherAccount() {
+        for (Account target : List.of(
+                targetAccount(eur("20.00"), AccountStatus.FROZEN),
+                targetAccount(eur("0.00"), AccountStatus.CLOSED),
+                targetAccount(usd("20.00"), AccountStatus.ACTIVE))) {
+            assertRejectedTransfer(activeAccount("100.00"), target, eur("10.00"),
+                    TargetAccountUnavailableException.class, "the target account cannot receive this transfer");
+        }
+    }
+
+    @Test
+    void transferToTheSameAccountObjectIsRejected() {
+        Account account = activeAccount("100.00");
+
+        assertRejectedTransfer(account, account, eur("10.00"), SameAccountTransferException.class,
+                "source and target account must be different");
+    }
+
+    /** The JPA adapter returns a new object for every read, so the same account can be two objects. */
+    @Test
+    void transferToAnotherObjectOfTheSameAccountIsRejected() {
+        Account source = activeAccount("100.00");
+        Account sameAccount = new Account(
+                source.id(), source.customerId(), source.iban(), source.balance(), source.status());
+
+        assertRejectedTransfer(source, sameAccount, eur("10.00"), SameAccountTransferException.class,
+                "source and target account must be different");
+    }
+
+    @Test
+    void transferOfZeroChangesNeitherAccount() {
+        assertRejectedTransfer(activeAccount("100.00"), targetAccount(eur("20.00"), AccountStatus.ACTIVE),
+                eur("0.00"), IllegalArgumentException.class, "amount must be positive");
+    }
+
+    @Test
+    void transferRejectsNullArguments() {
+        Account source = activeAccount("100.00");
+        Account target = targetAccount(eur("20.00"), AccountStatus.ACTIVE);
+
+        assertRejectedTransfer(source, target, null, NullPointerException.class, "amount must not be null");
+        assertThatThrownBy(() -> source.transferTo(null, eur("10.00")))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("target must not be null");
+        assertThat(source.balance()).isEqualTo(eur("100.00"));
+    }
+
+    @Test
+    void sourceRulesCanBeCheckedWithoutATarget() {
+        Account account = activeAccount("100.00");
+
+        account.requireCanTransfer(eur("100.00"));
+
+        assertThatThrownBy(() -> account.requireCanTransfer(eur("100.01")))
+                .isInstanceOf(InsufficientFundsException.class);
+        assertThatThrownBy(() -> account.requireCanTransfer(usd("1.00")))
+                .isInstanceOf(CurrencyMismatchException.class);
+        assertThatThrownBy(() -> frozenAccount("100.00").requireCanTransfer(eur("1.00")))
+                .isInstanceOf(AccountNotActiveException.class);
+        assertThat(account.balance()).isEqualTo(eur("100.00"));
+    }
+
+    private static void assertRejectedTransfer(Account source, Account target, Money amount,
+            Class<? extends Exception> expectedType, String expectedMessage) {
+        Money sourceBefore = source.balance();
+        Money targetBefore = target.balance();
+
+        assertThatThrownBy(() -> source.transferTo(target, amount))
+                .isExactlyInstanceOf(expectedType)
+                .hasMessage(expectedMessage);
+
+        assertThat(source.balance()).isEqualTo(sourceBefore);
+        assertThat(target.balance()).isEqualTo(targetBefore);
     }
 
     // --- frozen / closed accounts ---

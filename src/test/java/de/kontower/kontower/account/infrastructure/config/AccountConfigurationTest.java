@@ -1,22 +1,33 @@
 package de.kontower.kontower.account.infrastructure.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
+import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
+import de.kontower.kontower.account.application.TransferRepository;
+import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.domain.Account;
+import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.account.domain.Transfer;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.InMemoryAccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.DirectTransactionRunner;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
 import jakarta.persistence.EntityManagerFactory;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Currency;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -34,23 +45,56 @@ class AccountConfigurationTest {
     @Autowired
     private OpenAccountService openAccountService;
 
+    @Autowired
+    private AccountRepository accountRepository;
+
+    @Autowired
+    private TransferRepository transferRepository;
+
+    @Autowired
+    private TransactionRunner transactionRunner;
+
     @Test
     void wiresExactlyOneBeanPerAccountComponent() {
         assertThat(context.getBeansOfType(AccountRepository.class)).hasSize(1);
+        assertThat(context.getBeansOfType(TransferRepository.class)).hasSize(1);
         assertThat(context.getBeansOfType(AccountNumberSequence.class)).hasSize(1);
         assertThat(context.getBeansOfType(TransactionRunner.class)).hasSize(1);
         assertThat(context.getBeansOfType(IbanGenerator.class)).hasSize(1);
         assertThat(context.getBeansOfType(OpenAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(DepositService.class)).hasSize(1);
+        assertThat(context.getBeansOfType(TransferService.class)).hasSize(1);
+        assertThat(context.getBeansOfType(GetTransferHistoryService.class)).hasSize(1);
     }
 
     @Test
     void usesKontoWerkGeneratorAndInMemoryRepository() {
         assertThat(context.getBean(IbanGenerator.class)).isInstanceOf(KontoWerkIbanGenerator.class);
         assertThat(context.getBean(AccountRepository.class)).isInstanceOf(InMemoryAccountRepository.class);
+        assertThat(context.getBean(TransferRepository.class)).isInstanceOf(InMemoryTransferRepository.class);
         assertThat(context.getBean(AccountNumberSequence.class)).isInstanceOf(InMemoryAccountNumberSequence.class);
         assertThat(context.getBean(TransactionRunner.class)).isInstanceOf(DirectTransactionRunner.class);
+    }
+
+    @Test
+    void failedUseCaseIsRolledBackInTheInMemoryRepositories() {
+        AtomicReference<Account> opened = new AtomicReference<>();
+        UUID idempotencyKey = UUID.randomUUID();
+
+        assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
+            Account source = openAccountService.openAccount(UUID.randomUUID());
+            Account target = openAccountService.openAccount(UUID.randomUUID());
+            transferRepository.save(new Transfer(UUID.randomUUID(), source.id(), source.iban(),
+                    target.id(), target.iban(), Money.of(BigDecimal.TEN, Currency.getInstance("EUR")),
+                    Instant.now(), idempotencyKey));
+            opened.set(source);
+            throw new IllegalStateException("later step failed");
+        })).hasMessage("later step failed");
+
+        assertThat(accountRepository.findById(opened.get().id())).isEmpty();
+        assertThat(accountRepository.existsByIban(opened.get().iban())).isFalse();
+        assertThat(transferRepository.findByIdempotencyKey(opened.get().id(), idempotencyKey)).isEmpty();
     }
 
     @Test

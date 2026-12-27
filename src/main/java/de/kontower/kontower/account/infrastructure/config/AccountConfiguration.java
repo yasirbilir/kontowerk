@@ -3,15 +3,20 @@ package de.kontower.kontower.account.infrastructure.config;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
+import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransactionRunner;
+import de.kontower.kontower.account.application.TransferRepository;
+import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.InMemoryAccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.DirectTransactionRunner;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
+import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -20,10 +25,10 @@ import org.springframework.context.annotation.Profile;
  * Spring wiring for the account module. Domain and application classes stay free of
  * Spring annotations; they are instantiated here.
  * <p>
- * The {@link AccountRepository}, the {@link AccountNumberSequence} and the
- * {@link TransactionRunner} depend on the profile: the in-memory implementations below are used
+ * The {@link AccountRepository}, the {@link TransferRepository}, the {@link AccountNumberSequence}
+ * and the {@link TransactionRunner} depend on the profile: the in-memory implementations below are used
  * unless the {@code postgres} profile is active, in which case
- * {@code persistence.PostgresPersistenceConfiguration} provides the JPA adapter, the PostgreSQL
+ * {@code persistence.PostgresPersistenceConfiguration} provides the JPA adapters, the PostgreSQL
  * sequence and Spring-managed transactions instead. The beans have the same names in both places, so the two
  * variants can never exist together.
  */
@@ -36,8 +41,14 @@ public class AccountConfiguration {
 
     @Bean
     @Profile("!postgres")
-    AccountRepository accountRepository() {
+    InMemoryAccountRepository accountRepository() {
         return new InMemoryAccountRepository();
+    }
+
+    @Bean
+    @Profile("!postgres")
+    InMemoryTransferRepository transferRepository() {
+        return new InMemoryTransferRepository();
     }
 
     @Bean
@@ -48,8 +59,9 @@ public class AccountConfiguration {
 
     @Bean
     @Profile("!postgres")
-    TransactionRunner transactionRunner() {
-        return new DirectTransactionRunner();
+    TransactionRunner transactionRunner(InMemoryAccountRepository accountRepository,
+            InMemoryTransferRepository transferRepository) {
+        return new DirectTransactionRunner(accountRepository, transferRepository);
     }
 
     @Bean
@@ -72,5 +84,17 @@ public class AccountConfiguration {
     @Bean
     DepositService depositService(AccountRepository accountRepository, TransactionRunner transactionRunner) {
         return new DepositService(accountRepository, transactionRunner);
+    }
+
+    @Bean
+    TransferService transferService(AccountRepository accountRepository, TransferRepository transferRepository,
+            TransactionRunner transactionRunner) {
+        return new TransferService(accountRepository, transferRepository, transactionRunner, Clock.systemUTC());
+    }
+
+    @Bean
+    GetTransferHistoryService getTransferHistoryService(AccountRepository accountRepository,
+            TransferRepository transferRepository, TransactionRunner transactionRunner) {
+        return new GetTransferHistoryService(accountRepository, transferRepository, transactionRunner);
     }
 }

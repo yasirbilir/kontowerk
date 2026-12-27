@@ -15,10 +15,11 @@ import java.util.UUID;
  * Two maps are kept in sync: accounts by id (one entry per id, so duplicate ids are
  * impossible) and account ids by IBAN (fast uniqueness lookup, like a unique index).
  * All methods are {@code synchronized} so that both maps are always updated together.
- * Accounts are stored by reference, so changes to a saved account object are visible
- * without saving again; a real database adapter will not behave this way.
+ * Accounts are copied when they are saved and when they are read, so only {@link #save} changes
+ * the stored state, as with the PostgreSQL adapter. A stored account object therefore never
+ * changes, and copying the maps is enough for a {@link #snapshot}.
  */
-public class InMemoryAccountRepository implements AccountRepository {
+public class InMemoryAccountRepository implements AccountRepository, InMemoryStore {
 
     private final Map<UUID, Account> accountsById = new HashMap<>();
     private final Map<Iban, UUID> accountIdsByIban = new HashMap<>();
@@ -36,7 +37,7 @@ public class InMemoryAccountRepository implements AccountRepository {
             throw new IllegalStateException("account " + account.id() + " is already stored with a different IBAN");
         }
 
-        accountsById.put(account.id(), account);
+        accountsById.put(account.id(), copyOf(account));
         accountIdsByIban.put(account.iban(), account.id());
     }
 
@@ -49,7 +50,31 @@ public class InMemoryAccountRepository implements AccountRepository {
     @Override
     public synchronized Optional<Account> findById(UUID id) {
         Objects.requireNonNull(id, "id must not be null");
-        return Optional.ofNullable(accountsById.get(id));
+        return Optional.ofNullable(accountsById.get(id)).map(InMemoryAccountRepository::copyOf);
+    }
+
+    @Override
+    public synchronized Optional<Account> findByIban(Iban iban) {
+        Objects.requireNonNull(iban, "iban must not be null");
+        return Optional.ofNullable(accountIdsByIban.get(iban)).flatMap(this::findById);
+    }
+
+    @Override
+    public synchronized Runnable snapshot() {
+        Map<UUID, Account> savedAccounts = Map.copyOf(accountsById);
+        Map<Iban, UUID> savedIbans = Map.copyOf(accountIdsByIban);
+        return () -> restore(savedAccounts, savedIbans);
+    }
+
+    private synchronized void restore(Map<UUID, Account> savedAccounts, Map<Iban, UUID> savedIbans) {
+        accountsById.clear();
+        accountsById.putAll(savedAccounts);
+        accountIdsByIban.clear();
+        accountIdsByIban.putAll(savedIbans);
+    }
+
+    private static Account copyOf(Account account) {
+        return new Account(account.id(), account.customerId(), account.iban(), account.balance(), account.status());
     }
 
     /** Not part of the port; used to inspect stored state in tests. */

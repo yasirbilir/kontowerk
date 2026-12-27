@@ -3,6 +3,7 @@ package de.kontower.kontower.account;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,13 +11,23 @@ import com.jayway.jsonpath.JsonPath;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.OpenAccountService;
+import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryStore;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
+import de.kontower.kontower.account.infrastructure.persistence.JpaTransferRepositoryAdapter;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationState;
@@ -54,15 +65,22 @@ class AccountApiPostgresTest {
         assertThat(repositories).containsOnlyKeys("accountRepository");
         assertThat(repositories.get("accountRepository")).isInstanceOf(JpaAccountRepositoryAdapter.class);
         assertThat(context.getBeansOfType(InMemoryAccountRepository.class)).isEmpty();
+        assertThat(context.getBeansOfType(InMemoryStore.class)).isEmpty();
         assertThat(context.getBeansOfType(OpenAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
+    }
+
+    @Test
+    void usesTheJpaAdapterAsTheOnlyTransferRepository() {
+        assertThat(context.getBeansOfType(TransferRepository.class)).hasSize(1);
+        assertThat(context.getBean(TransferRepository.class)).isInstanceOf(JpaTransferRepositoryAdapter.class);
     }
 
     @Test
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
-        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2");
+        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3");
         assertThat(Arrays.stream(applied).map(MigrationInfo::getState)).containsOnly(MigrationState.SUCCESS);
     }
 
@@ -129,6 +147,81 @@ class AccountApiPostgresTest {
         postDeposit(accountId, "25.50", "USD").andExpect(status().is(422));
 
         assertThat(rowOf(accountId)).isEqualTo(before);
+    }
+
+    @Test
+    void transferViaPostIsStoredInPostgresAndShownInBothHistories() throws Exception {
+        String sourceId = openAccount();
+        String targetId = openAccount();
+        postDeposit(sourceId, "100.00", "EUR").andExpect(status().isOk());
+
+        String created = postTransfer(sourceId, ibanOf(targetId), "25.50", UUID.randomUUID())
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat((BigDecimal) rowOf(sourceId).get("balance_amount")).isEqualByComparingTo("74.50");
+        assertThat(rowOf(sourceId).get("version")).isEqualTo(2L);
+        assertThat((BigDecimal) rowOf(targetId).get("balance_amount")).isEqualByComparingTo("25.50");
+        assertThat(rowOf(targetId).get("version")).isEqualTo(1L);
+        // identical, including the time, although it was read from the database again
+        mockMvc.perform(get("/accounts/{id}/transfers", sourceId))
+                .andExpect(status().isOk())
+                .andExpect(content().string("[" + created + "]"));
+        mockMvc.perform(get("/accounts/{id}/transfers", targetId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].direction").value("INCOMING"))
+                .andExpect(jsonPath("$[0].counterpartyIban").value(ibanOf(sourceId)));
+    }
+
+    @Test
+    void rejectedTransferChangesNoRow() throws Exception {
+        String sourceId = openAccount();
+        String targetId = openAccount();
+        Map<String, Object> sourceBefore = rowOf(sourceId);
+        Map<String, Object> targetBefore = rowOf(targetId);
+
+        postTransfer(sourceId, ibanOf(targetId), "0.01", UUID.randomUUID()).andExpect(status().is(422));
+
+        assertThat(rowOf(sourceId)).isEqualTo(sourceBefore);
+        assertThat(rowOf(targetId)).isEqualTo(targetBefore);
+        mockMvc.perform(get("/accounts/{id}/transfers", sourceId)).andExpect(content().string("[]"));
+    }
+
+    @Test
+    void parallelRequestsWithTheSameKeyAllGetTheSameResponse() throws Exception {
+        String sourceId = openAccount();
+        String targetId = openAccount();
+        String targetIban = ibanOf(targetId);
+        postDeposit(sourceId, "100.00", "EUR").andExpect(status().isOk());
+
+        try (ExecutorService clients = Executors.newFixedThreadPool(4)) {
+            for (int round = 0; round < 10; round++) {
+                UUID key = UUID.randomUUID();
+                Callable<String> request = () -> postTransfer(sourceId, targetIban, "1.00", key)
+                        .andExpect(status().isCreated())
+                        .andReturn().getResponse().getContentAsString();
+                Set<String> responses = new HashSet<>();
+                for (Future<String> response : clients.invokeAll(Collections.nCopies(4, request))) {
+                    responses.add(response.get());
+                }
+                assertThat(responses).hasSize(1);
+            }
+        }
+
+        assertThat((BigDecimal) rowOf(sourceId).get("balance_amount")).isEqualByComparingTo("90.00");
+        assertThat((BigDecimal) rowOf(targetId).get("balance_amount")).isEqualByComparingTo("10.00");
+    }
+
+    private ResultActions postTransfer(String sourceId, String targetIban, String amount, UUID key) throws Exception {
+        return mockMvc.perform(post("/accounts/{id}/transfers", sourceId)
+                .header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetIban\":\"" + targetIban + "\",\"amount\":" + amount + ",\"currency\":\"EUR\"}"));
+    }
+
+    private String ibanOf(String accountId) {
+        return jdbc.sql("SELECT iban FROM account WHERE id = ?").param(UUID.fromString(accountId))
+                .query(String.class).single();
     }
 
     private String openAccount() throws Exception {

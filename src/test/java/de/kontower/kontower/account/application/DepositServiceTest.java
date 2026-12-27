@@ -179,5 +179,11 @@ class DepositServiceTest {
             recordCall();
             return Optional.ofNullable(accounts.get(id));
         }
+
+        @Override
+        public Optional<Account> findByIban(Iban iban) {
+            recordCall();
+            return accounts.values().stream().filter(account -> account.iban().equals(iban)).findFirst();
+        }
     }
 }

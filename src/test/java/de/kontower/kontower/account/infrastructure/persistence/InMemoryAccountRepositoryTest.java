@@ -22,7 +22,16 @@ class InMemoryAccountRepositoryTest {
 
     private static Account account(UUID id, Iban iban, String balance) {
         return new Account(id, UUID.randomUUID(), iban,
-                Money.of(new BigDecimal(balance), Currency.getInstance("EUR")), AccountStatus.ACTIVE);
+                eur(balance), AccountStatus.ACTIVE);
+    }
+
+    private static Money eur(String amount) {
+        return Money.of(new BigDecimal(amount), Currency.getInstance("EUR"));
+    }
+
+    /** Compares every field, because {@code Account.equals} only compares the id. */
+    private void assertStored(Account expected) {
+        assertThat(repository.findById(expected.id())).get().usingRecursiveComparison().isEqualTo(expected);
     }
 
     @Test
@@ -31,7 +40,7 @@ class InMemoryAccountRepositoryTest {
 
         repository.save(account);
 
-        assertThat(repository.findById(account.id())).containsSame(account);
+        assertStored(account);
         assertThat(repository.count()).isEqualTo(1);
     }
 
@@ -75,7 +84,7 @@ class InMemoryAccountRepositoryTest {
         repository.save(updated);
 
         assertThat(repository.count()).isEqualTo(1);
-        assertThat(repository.findById(id)).containsSame(updated);
+        assertStored(updated);
     }
 
     @Test
@@ -107,7 +116,82 @@ class InMemoryAccountRepositoryTest {
         Account account = account(UUID.randomUUID(), IBAN_A, "0.00");
         repository.save(account);
 
-        assertThat(repository.findById(account.id())).containsSame(account);
+        assertStored(account);
+    }
+
+    // --- findByIban ---
+
+    @Test
+    void findsTheAccountWithTheGivenIban() {
+        Account account = account(UUID.randomUUID(), IBAN_A, "10.00");
+        repository.save(account);
+        repository.save(account(UUID.randomUUID(), IBAN_B, "20.00"));
+
+        assertThat(repository.findByIban(IBAN_A)).get().usingRecursiveComparison().isEqualTo(account);
+    }
+
+    @Test
+    void returnsEmptyForUnknownIban() {
+        repository.save(account(UUID.randomUUID(), IBAN_A, "0.00"));
+
+        assertThat(repository.findByIban(IBAN_B)).isEmpty();
+    }
+
+    @Test
+    void changingAnAccountFoundByIbanDoesNotChangeTheStoredOne() {
+        repository.save(account(UUID.randomUUID(), IBAN_A, "0.00"));
+
+        repository.findByIban(IBAN_A).orElseThrow().deposit(eur("50.00"));
+
+        assertThat(repository.findByIban(IBAN_A).orElseThrow().balance()).isEqualTo(eur("0.00"));
+    }
+
+    // --- copies: only save() changes the stored state, as with a database ---
+
+    @Test
+    void changingAFoundAccountDoesNotChangeTheStoredOne() {
+        Account account = account(UUID.randomUUID(), IBAN_A, "0.00");
+        repository.save(account);
+
+        Account found = repository.findById(account.id()).orElseThrow();
+        found.deposit(eur("50.00"));
+        found.freeze();
+
+        Account stored = repository.findById(account.id()).orElseThrow();
+        assertThat(stored.balance()).isEqualTo(eur("0.00"));
+        assertThat(stored.status()).isEqualTo(AccountStatus.ACTIVE);
+    }
+
+    @Test
+    void changingAnAccountAfterSavingDoesNotChangeTheStoredOne() {
+        Account account = account(UUID.randomUUID(), IBAN_A, "0.00");
+        repository.save(account);
+
+        account.deposit(eur("50.00"));
+
+        assertThat(repository.findById(account.id()).orElseThrow().balance()).isEqualTo(eur("0.00"));
+    }
+
+    // --- snapshot ---
+
+    @Test
+    void restoringASnapshotUndoesUpdatesAndNewAccounts() {
+        Account existing = account(UUID.randomUUID(), IBAN_A, "10.00");
+        repository.save(existing);
+        Runnable restore = repository.snapshot();
+
+        Account changed = repository.findById(existing.id()).orElseThrow();
+        changed.deposit(eur("50.00"));
+        repository.save(changed);
+        Account added = account(UUID.randomUUID(), IBAN_B, "0.00");
+        repository.save(added);
+        restore.run();
+
+        assertStored(existing);
+        assertThat(repository.count()).isEqualTo(1);
+        assertThat(repository.findById(added.id())).isEmpty();
+        assertThat(repository.existsByIban(IBAN_A)).isTrue();
+        assertThat(repository.existsByIban(IBAN_B)).isFalse();
     }
 
     @Test
@@ -122,5 +206,6 @@ class InMemoryAccountRepositoryTest {
         assertThatThrownBy(() -> repository.save(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> repository.existsByIban(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> repository.findById(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> repository.findByIban(null)).isInstanceOf(NullPointerException.class);
     }
 }

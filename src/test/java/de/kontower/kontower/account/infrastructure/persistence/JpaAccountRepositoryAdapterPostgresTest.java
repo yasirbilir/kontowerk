@@ -76,6 +76,37 @@ class JpaAccountRepositoryAdapterPostgresTest {
     }
 
     @Test
+    void findByIbanReturnsTheAccountWithThatIban() {
+        Account account = newAccount(uniqueIban(), "250.75");
+        adapter.save(account);
+        adapter.save(newAccount(uniqueIban(), "1.00"));
+
+        Account loaded = adapter.findByIban(account.iban()).orElseThrow();
+
+        assertSameState(loaded, account);
+    }
+
+    @Test
+    void findByIbanReturnsEmptyForAnUnknownIban() {
+        assertThat(adapter.findByIban(uniqueIban())).isEmpty();
+    }
+
+    @Test
+    void accountFoundByIbanCanBeChangedAndSaved() {
+        Account account = newAccount(uniqueIban(), "100.00");
+        adapter.save(account);
+
+        Account loaded = adapter.findByIban(account.iban()).orElseThrow();
+        loaded.deposit(Money.of(new BigDecimal("25.00"), EUR));
+        adapter.save(loaded);
+
+        assertThat(adapter.findById(account.id()).orElseThrow().balance())
+                .isEqualTo(Money.of(new BigDecimal("125.00"), EUR));
+        assertThat(versionOf(account)).isEqualTo(1L);
+        assertThat(rowCountWithId(account.id())).isEqualTo(1);
+    }
+
+    @Test
     void existsByIbanIsFalseBeforeAndTrueAfterSaving() {
         Iban iban = uniqueIban();
         assertThat(adapter.existsByIban(iban)).isFalse();
@@ -149,6 +180,8 @@ class JpaAccountRepositoryAdapterPostgresTest {
                 .hasMessage("iban must not be null");
         assertThatThrownBy(() -> adapter.findById(null)).isInstanceOf(NullPointerException.class)
                 .hasMessage("id must not be null");
+        assertThatThrownBy(() -> adapter.findByIban(null)).isInstanceOf(NullPointerException.class)
+                .hasMessage("iban must not be null");
     }
 
     private Account newAccount(Iban iban, String balance) {
