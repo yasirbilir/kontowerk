@@ -44,7 +44,7 @@ class FlywayPostgresMigrationTest {
                 .query(String.class)
                 .list();
 
-        assertThat(versions).containsExactly("1", "2");
+        assertThat(versions).containsExactly("1", "2", "3");
     }
 
     @Test
@@ -58,6 +58,21 @@ class FlywayPostgresMigrationTest {
 
         assertThat(columns).containsExactly(
                 "id", "customer_id", "iban", "balance_amount", "balance_currency", "status", "version");
+    }
+
+    @Test
+    void transferTableExistsWithExpectedColumns() {
+        List<String> columns = jdbc.sql("""
+                        SELECT column_name || ' ' || data_type FROM information_schema.columns
+                        WHERE table_schema = current_schema() AND table_name = 'transfer'
+                        ORDER BY ordinal_position""")
+                .query(String.class)
+                .list();
+
+        assertThat(columns).containsExactly(
+                "id uuid", "source_account_id uuid", "source_iban character varying",
+                "target_account_id uuid", "target_iban character varying", "amount numeric",
+                "currency character varying", "executed_at timestamp with time zone", "idempotency_key uuid");
     }
 
     @Test

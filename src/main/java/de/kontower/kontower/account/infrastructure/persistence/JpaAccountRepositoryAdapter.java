@@ -6,7 +6,6 @@ import de.kontower.kontower.account.domain.Iban;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 
 /**
@@ -51,7 +50,7 @@ public class JpaAccountRepositoryAdapter implements AccountRepository {
         try {
             repository.saveAndFlush(row);
         } catch (DataIntegrityViolationException e) {
-            if (violates(e, IBAN_UNIQUE_CONSTRAINT)) {
+            if (ConstraintViolations.violates(e, IBAN_UNIQUE_CONSTRAINT)) {
                 throw new IllegalStateException(
                         "IBAN is already assigned to another account: " + account.iban().value(), e);
             }
@@ -85,14 +84,5 @@ public class JpaAccountRepositoryAdapter implements AccountRepository {
         AccountJpaEntity desired = mapper.toEntity(account);
         stored.updateState(desired.getBalanceAmount(), desired.getBalanceCurrency(), desired.getStatus());
         return stored;
-    }
-
-    private static boolean violates(DataIntegrityViolationException e, String constraintName) {
-        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
-            if (cause instanceof ConstraintViolationException violation) {
-                return constraintName.equalsIgnoreCase(violation.getConstraintName());
-            }
-        }
-        return false;
     }
 }

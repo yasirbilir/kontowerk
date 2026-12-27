@@ -10,9 +10,11 @@ import com.jayway.jsonpath.JsonPath;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.OpenAccountService;
+import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryStore;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
+import de.kontower.kontower.account.infrastructure.persistence.JpaTransferRepositoryAdapter;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -61,10 +63,16 @@ class AccountApiPostgresTest {
     }
 
     @Test
+    void usesTheJpaAdapterAsTheOnlyTransferRepository() {
+        assertThat(context.getBeansOfType(TransferRepository.class)).hasSize(1);
+        assertThat(context.getBean(TransferRepository.class)).isInstanceOf(JpaTransferRepositoryAdapter.class);
+    }
+
+    @Test
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
-        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2");
+        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3");
         assertThat(Arrays.stream(applied).map(MigrationInfo::getState)).containsOnly(MigrationState.SUCCESS);
     }
 
