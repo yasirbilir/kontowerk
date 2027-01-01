@@ -58,15 +58,18 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, TransferRepository,<br/>IbanGenerator, TransactionRunner"]
+        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, TransferRepository,<br/>IbanGenerator"]
         domain["domain<br/>Account, Transfer, Money, Iban, AccountStatus"]
-        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>DirectTransactionRunner, SpringTransactionRunner<br/>KontoWerkIbanGenerator, AccountConfiguration"]
+        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>KontoWerkIbanGenerator, AccountConfiguration"]
     end
+
+    shared["shared<br/>TransactionRunner with its implementations,<br/>ConcurrencyConflictException, GlobalExceptionHandler"]
 
     api --> app
     app --> domain
     infra -. implements ports .-> app
     infra --> domain
+    account --> shared
 ```
 
 | Layer | Responsibility | Framework dependencies |
@@ -88,8 +91,12 @@ src/main/java/de/kontower/kontower
 │   └── infrastructure
 │       ├── config              Spring bean wiring
 │       ├── iban                account numbering and IBAN calculation
-│       └── persistence         in-memory and PostgreSQL adapters, transactions
-└── shared                      reserved for code shared by several modules
+│       └── persistence         in-memory and PostgreSQL adapters
+└── shared                      used by all modules, never depends on one
+    ├── application             TransactionRunner port, ConcurrencyConflictException
+    ├── config                  wiring of the transaction runner
+    ├── exception               global exception handler
+    └── persistence             in-memory and PostgreSQL transaction runners
 src/main/resources
 ├── application.properties              default profile (in-memory)
 ├── application-postgres.properties     PostgreSQL profile

@@ -17,6 +17,7 @@ import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRe
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.shared.exception.GlobalExceptionHandler;
 import java.time.Clock;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -40,7 +41,9 @@ class AccountControllerConflictTest {
             new GetAccountService(repository, conflicting),
             new DepositService(repository, conflicting),
             new TransferService(repository, transfers, conflicting, Clock.systemUTC()),
-            new GetTransferHistoryService(repository, transfers, conflicting))).build();
+            new GetTransferHistoryService(repository, transfers, conflicting)))
+            .setControllerAdvice(new GlobalExceptionHandler())
+            .build();
 
     @Test
     void conflictOnPostReturns409ProblemDetail() throws Exception {

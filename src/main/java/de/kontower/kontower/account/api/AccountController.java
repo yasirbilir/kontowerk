@@ -21,7 +21,6 @@ import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.SameAccountTransferException;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
-import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -121,13 +120,6 @@ public class AccountController {
     ProblemDetail handleAccountNotFound(AccountNotFoundException exception) {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.NOT_FOUND, "Account " + exception.accountId() + " was not found");
-    }
-
-    /** Maps a conflict with a concurrent request to a 409 problem detail; nothing was stored. */
-    @ExceptionHandler(ConcurrencyConflictException.class)
-    ProblemDetail handleConcurrencyConflict() {
-        return ProblemDetail.forStatusAndDetail(
-                HttpStatus.CONFLICT, "The account was changed by another request. Please retry.");
     }
 
     /**
