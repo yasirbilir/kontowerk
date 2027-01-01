@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.application.CustomerDirectory;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
@@ -20,8 +21,10 @@ import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
+import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
+import de.kontower.kontower.support.customer.TestCustomers;
 import jakarta.persistence.EntityManagerFactory;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -49,6 +52,9 @@ class AccountConfigurationTest {
     private AccountRepository accountRepository;
 
     @Autowired
+    private CreateCustomerService createCustomerService;
+
+    @Autowired
     private TransferRepository transferRepository;
 
     @Autowired
@@ -61,6 +67,7 @@ class AccountConfigurationTest {
         assertThat(context.getBeansOfType(AccountNumberSequence.class)).hasSize(1);
         assertThat(context.getBeansOfType(TransactionRunner.class)).hasSize(1);
         assertThat(context.getBeansOfType(IbanGenerator.class)).hasSize(1);
+        assertThat(context.getBeansOfType(CustomerDirectory.class)).hasSize(1);
         assertThat(context.getBeansOfType(OpenAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(GetAccountService.class)).hasSize(1);
         assertThat(context.getBeansOfType(DepositService.class)).hasSize(1);
@@ -83,8 +90,8 @@ class AccountConfigurationTest {
         UUID idempotencyKey = UUID.randomUUID();
 
         assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
-            Account source = openAccountService.openAccount(UUID.randomUUID());
-            Account target = openAccountService.openAccount(UUID.randomUUID());
+            Account source = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
+            Account target = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
             transferRepository.save(new Transfer(UUID.randomUUID(), source.id(), source.iban(),
                     target.id(), target.iban(), Money.of(BigDecimal.TEN, Currency.getInstance("EUR")),
                     Instant.now(), idempotencyKey));
@@ -111,7 +118,7 @@ class AccountConfigurationTest {
     void openedAccountGetsIbanWithKontoWerkBankCodeAndBranch() {
         // The Spring context (and its sequence) may be shared with other tests,
         // so only the structure is asserted here, not a specific serial number.
-        Account account = openAccountService.openAccount(UUID.randomUUID());
+        Account account = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
 
         String iban = account.iban().value();
         assertThat(iban).hasSize(22).startsWith("DE");

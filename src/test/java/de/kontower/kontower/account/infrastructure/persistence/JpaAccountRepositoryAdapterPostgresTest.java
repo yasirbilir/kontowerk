@@ -7,6 +7,8 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -37,6 +39,9 @@ class JpaAccountRepositoryAdapterPostgresTest {
 
     @Autowired
     private JdbcClient jdbc;
+
+    @Autowired
+    private CreateCustomerService createCustomerService;
 
     private JpaAccountRepositoryAdapter adapter;
 
@@ -185,7 +190,7 @@ class JpaAccountRepositoryAdapterPostgresTest {
     }
 
     private Account newAccount(Iban iban, String balance) {
-        return new Account(UUID.randomUUID(), UUID.randomUUID(), iban,
+        return new Account(UUID.randomUUID(), TestCustomers.newCustomer(createCustomerService), iban,
                 Money.of(new BigDecimal(balance), EUR), AccountStatus.ACTIVE);
     }
 

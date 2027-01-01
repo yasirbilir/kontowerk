@@ -8,8 +8,10 @@ import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -37,6 +39,9 @@ class JpaTransferRepositoryAdapterPostgresTest {
     private OpenAccountService openAccountService;
 
     @Autowired
+    private CreateCustomerService createCustomerService;
+
+    @Autowired
     private TransactionRunner transactionRunner;
 
     @Autowired
@@ -47,8 +52,8 @@ class JpaTransferRepositoryAdapterPostgresTest {
 
     @BeforeEach
     void openAccounts() {
-        source = openAccountService.openAccount(UUID.randomUUID());
-        target = openAccountService.openAccount(UUID.randomUUID());
+        source = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
+        target = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
     }
 
     private static Transfer transfer(Account source, Account target, UUID key) {
@@ -144,7 +149,7 @@ class JpaTransferRepositoryAdapterPostgresTest {
     @Test
     void historyContainsOutgoingAndIncomingTransfersNewestFirst() {
         Instant start = Instant.parse("2026-12-27T10:00:00Z");
-        Account other = openAccountService.openAccount(UUID.randomUUID());
+        Account other = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
         Transfer oldest = transfer(source, target, start);
         Transfer middle = transfer(target, source, start.plusSeconds(1));
         Transfer newest = transfer(source, other, start.plusSeconds(2));

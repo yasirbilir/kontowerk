@@ -15,7 +15,8 @@ The two are independent. The customer number is never used as the account number
 customer could not own a second account and account numbers would leak customer identity.
 Customer numbers have 10 digits and come from their own sequence (`customer_number_seq`, starting at
 `1000000000`) in the customer module. Accounts reference their owner by the technical
-`UUID customerId`, not by the customer number. It is not checked yet whether that customer exists.
+`UUID customerId`, not by the customer number. That customer must exist and be `ACTIVE` when the
+account is opened.
 
 ## KontoWerk numbering configuration
 
@@ -130,7 +131,7 @@ curl -i -X POST http://localhost:8080/accounts \
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `customerId` | UUID string | yes | id of the owning customer; not checked yet |
+| `customerId` | UUID string | yes | id of the owning customer, who must exist and be `ACTIVE` |
 
 ### Successful response: `201 Created`
 
@@ -165,7 +166,7 @@ The body contains the account:
 
 ### Error responses
 
-Request errors (`400`, `409`, `415`) use RFC 9457 problem details
+Request errors (`400`, `409`, `415`, `422`) use RFC 9457 problem details
 (`Content-Type: application/problem+json`). Unexpected server errors (`500`) use Spring Boot's
 default error JSON. Neither contains stack traces. Example `400` body:
 
@@ -179,6 +180,7 @@ default error JSON. Neither contains stack traces. Example `400` body:
 | `400 Bad Request` | `customerId` missing or `null`, not a valid UUID, malformed JSON, or no body |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | request body is not `application/json` |
+| `422 Unprocessable Content` | the customer does not exist or is `BLOCKED`; both get the same answer, and no account number is used |
 | `500 Internal Server Error` | unexpected server-side failure, e.g. the branch's account-number range is exhausted |
 
 ## REST API: get an account

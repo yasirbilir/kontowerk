@@ -37,7 +37,7 @@ class AccountControllerConflictTest {
     private final InMemoryTransferRepository transfers = new InMemoryTransferRepository();
     private final TransactionRunner conflicting = new ConflictingTransactionRunner();
     private final MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AccountController(
-            new OpenAccountService(repository, () -> null, conflicting),
+            new OpenAccountService(repository, customerId -> true, () -> null, conflicting),
             new GetAccountService(repository, conflicting),
             new DepositService(repository, conflicting),
             new TransferService(repository, transfers, conflicting, Clock.systemUTC()),

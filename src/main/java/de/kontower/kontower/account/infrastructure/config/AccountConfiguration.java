@@ -1,6 +1,7 @@
 package de.kontower.kontower.account.infrastructure.config;
 
 import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.application.CustomerDirectory;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
@@ -8,12 +9,14 @@ import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.application.TransferService;
+import de.kontower.kontower.account.infrastructure.customer.CustomerModuleDirectory;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.InMemoryAccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
+import de.kontower.kontower.customer.application.GetCustomerService;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import java.time.Clock;
 import org.springframework.context.annotation.Bean;
@@ -65,10 +68,16 @@ public class AccountConfiguration {
                 accountNumberSequence, new BankNumberingPolicy(KONTOWERK_BANK_CODE, DEFAULT_BRANCH_CODE));
     }
 
+    /** The same in every profile: the customer module chooses its own repository. */
     @Bean
-    OpenAccountService openAccountService(AccountRepository accountRepository, IbanGenerator ibanGenerator,
-            TransactionRunner transactionRunner) {
-        return new OpenAccountService(accountRepository, ibanGenerator, transactionRunner);
+    CustomerDirectory customerDirectory(GetCustomerService getCustomerService) {
+        return new CustomerModuleDirectory(getCustomerService);
+    }
+
+    @Bean
+    OpenAccountService openAccountService(AccountRepository accountRepository, CustomerDirectory customerDirectory,
+            IbanGenerator ibanGenerator, TransactionRunner transactionRunner) {
+        return new OpenAccountService(accountRepository, customerDirectory, ibanGenerator, transactionRunner);
     }
 
     @Bean
