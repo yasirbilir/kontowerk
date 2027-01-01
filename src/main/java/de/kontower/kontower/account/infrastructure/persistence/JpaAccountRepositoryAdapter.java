@@ -3,6 +3,7 @@ package de.kontower.kontower.account.infrastructure.persistence;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Iban;
+import de.kontower.kontower.shared.persistence.ConstraintViolations;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;

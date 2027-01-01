@@ -35,6 +35,7 @@ and frameworks.
 
 ## Features
 
+- **Create and get a customer:** `POST /customers` registers an individual with a system-generated 10-digit customer number; `GET /customers/{customerId}` returns it.
 - **Open an account:** `POST /accounts` creates an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
 - **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
@@ -63,6 +64,9 @@ flowchart LR
         infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>KontoWerkIbanGenerator, AccountConfiguration"]
     end
 
+    customer["customer module<br/>same four layers<br/>Customer, CustomerNumber, CustomerStatus"]
+    client --> customer
+
     shared["shared<br/>TransactionRunner with its implementations,<br/>ConcurrencyConflictException, GlobalExceptionHandler"]
 
     api --> app
@@ -70,6 +74,7 @@ flowchart LR
     infra -. implements ports .-> app
     infra --> domain
     account --> shared
+    customer --> shared
 ```
 
 | Layer | Responsibility | Framework dependencies |
@@ -92,19 +97,27 @@ src/main/java/de/kontower/kontower
 │       ├── config              Spring bean wiring
 │       ├── iban                account numbering and IBAN calculation
 │       └── persistence         in-memory and PostgreSQL adapters
+├── customer
+│   ├── api                     REST controller, request/response DTOs
+│   ├── application             use cases, ports, application exceptions
+│   ├── domain                  Customer, CustomerNumber, CustomerStatus
+│   └── infrastructure
+│       ├── config              Spring bean wiring
+│       └── persistence         in-memory and PostgreSQL adapters, customer numbers
 └── shared                      used by all modules, never depends on one
     ├── application             TransactionRunner port, ConcurrencyConflictException
     ├── config                  wiring of the transaction runner
     ├── exception               global exception handler
-    └── persistence             in-memory and PostgreSQL transaction runners
+    └── persistence             in-memory and PostgreSQL transaction runners, helpers for adapters
 src/main/resources
 ├── application.properties              default profile (in-memory)
 ├── application-postgres.properties     PostgreSQL profile
 └── db/migration                        Flyway migrations
 ```
 
-Planned modules such as `customer` will follow the same layout. Transfers are part of the `account`
-module, because a transfer changes two accounts in one transaction.
+Transfers are part of the `account` module, because a transfer changes two accounts in one
+transaction. The `customer` module knows neither accounts nor users; they refer to a customer, never
+the other way round.
 
 ## Domain model
 
@@ -125,6 +138,14 @@ stateDiagram-v2
 - `CLOSED` is final. Freezing a frozen account and closing a closed account do nothing.
 - Account identity is based only on its id, so balance and status changes do not affect equality.
 
+### Customers
+
+- A customer is an individual with a first name, a last name and a date of birth. Companies are not supported yet.
+- The `UUID` is the technical identity. The **customer number** is a separate business identifier with exactly 10 digits. It comes from an atomic sequence starting at `1000000000`, is unique and can have gaps. It is easy to guess, so it never proves who somebody is.
+- Names are stored without surrounding whitespace, at most 100 characters. The date of birth must be between `1900-01-01` and today (Europe/Berlin).
+- A customer is `ACTIVE` or `BLOCKED`. A new customer is `ACTIVE`; there is no endpoint to change the status yet.
+- A customer can exist without accounts and without a login.
+
 ### Account numbers and IBANs
 
 ```text
@@ -144,11 +165,35 @@ again by the `Iban` value object. The full explanation is in
 
 | Method | Path | Description | Success |
 |---|---|---|---|
+| `POST` | `/customers` | Create a customer | `201 Created` |
+| `GET` | `/customers/{customerId}` | Get a customer by id | `200 OK` |
 | `POST` | `/accounts` | Open a new account for a customer | `201 Created` |
 | `GET` | `/accounts/{accountId}` | Get an account by id | `200 OK` |
 | `POST` | `/accounts/{accountId}/deposits` | Deposit money into an account | `200 OK` |
 | `POST` | `/accounts/{accountId}/transfers` | Transfer money to another account | `201 Created` |
 | `GET` | `/accounts/{accountId}/transfers` | List the transfers of an account | `200 OK` |
+
+### Create a customer
+
+```bash
+curl -i -X POST http://localhost:8080/customers \
+  -H 'Content-Type: application/json' \
+  -d '{"firstName":"Ada","lastName":"Lovelace","dateOfBirth":"1990-05-17"}'
+```
+
+The response is `201 Created`, with the path of the new customer in the `Location` header.
+`GET /customers/{customerId}` returns the same format:
+
+```json
+{
+  "customerId": "3f2c1a9e-8b4d-4e6f-9a12-5c7d8e9f0a1b",
+  "customerNumber": "1000000000",
+  "firstName": "Ada",
+  "lastName": "Lovelace",
+  "dateOfBirth": "1990-05-17",
+  "status": "ACTIVE"
+}
+```
 
 ### Open an account
 
@@ -257,8 +302,8 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 
 | Status | When |
 |---|---|
-| `400 Bad Request` | missing or invalid `customerId`, `amount`, `currency`, `targetIban` or `Idempotency-Key`, invalid `page` or `size`, malformed JSON, invalid UUID in the path |
-| `404 Not Found` | the account in the path does not exist |
+| `400 Bad Request` | missing or invalid `firstName`, `lastName`, `dateOfBirth`, `customerId`, `amount`, `currency`, `targetIban` or `Idempotency-Key`, invalid `page` or `size`, malformed JSON, invalid UUID in the path |
+| `404 Not Found` | the account or customer in the path does not exist |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
 | `422 Unprocessable Content` | the request is valid, but a rule rejects it: the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
@@ -268,7 +313,8 @@ response does not reveal the state of someone else's account.
 
 ### Known limitations
 
-- **No authentication or authorization:** every client can read every account and transfer money from it; see the [roadmap](#roadmap).
+- **No authentication or authorization:** every client can read every customer's personal data and every account, and transfer money from it. Do not store real personal data; see the [roadmap](#roadmap).
+- **Accounts are not linked to customers yet:** `POST /accounts` accepts any UUID as `customerId` and does not check that the customer exists or is `ACTIVE`.
 - **No idempotency for deposits:** unlike transfers, deposits have no idempotency key. A repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
   - `404` and `422`: the deposit was rejected and nothing was stored.
   - `409`: an optimistic-locking conflict; nothing was stored. The request can be sent again, which reads the account again and recalculates the balance.
@@ -312,7 +358,7 @@ Docker must be running; otherwise the PostgreSQL integration tests fail.
 | Profile | Activate with | Persistence |
 |---|---|---|
 | default | nothing | In memory. DataSource, JPA and Flyway are not started. Data is lost on restart. |
-| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); accounts and transfers are stored by the JPA adapters and account numbers come from the PostgreSQL sequence `account_number_serial_seq`. Each use case runs in one database transaction. |
+| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); customers, accounts and transfers are stored by the JPA adapters; customer and account numbers come from the PostgreSQL sequences `customer_number_seq` and `account_number_serial_seq`. Each use case runs in one database transaction. |
 
 The `postgres` profile reads its connection settings from environment variables. No
 credentials are stored in the repository.
@@ -351,7 +397,7 @@ Every use case that changes several accounts must save them in this order.
 
 The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc, Testcontainers). They cover:
 
-- **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions.
+- **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, customer data and customer numbers.
 - **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
 - **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases with rollback and Spring wiring.
 - **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers, rollback and deadlocks against a real PostgreSQL in Docker.
@@ -371,7 +417,8 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [x] Idempotent transfers between accounts, with a transfer history
 - [ ] PostgreSQL as the default profile
 - [ ] Withdrawals
-- [ ] Customer module
+- [x] Customer module: create and get individual customers
+- [ ] Link accounts to existing customers
 - [ ] Idempotent deposits and a complete account transaction history (ledger)
 - [ ] Authentication and authorization
 
