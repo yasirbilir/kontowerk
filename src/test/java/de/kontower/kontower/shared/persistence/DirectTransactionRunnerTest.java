@@ -1,14 +1,15 @@
-package de.kontower.kontower.account.infrastructure.persistence;
+package de.kontower.kontower.shared.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.DepositService;
-import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.shared.application.TransactionRunner;
 import java.math.BigDecimal;
 import java.util.Currency;
 import java.util.UUID;

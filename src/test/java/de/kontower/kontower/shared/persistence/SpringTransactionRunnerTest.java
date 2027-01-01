@@ -1,9 +1,9 @@
-package de.kontower.kontower.account.infrastructure.persistence;
+package de.kontower.kontower.shared.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import de.kontower.kontower.account.application.ConcurrencyConflictException;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;

@@ -1,9 +1,10 @@
 package de.kontower.kontower.account.infrastructure.persistence;
 
 import de.kontower.kontower.account.application.AccountRepository;
-import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
+import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.shared.persistence.SpringTransactionRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;

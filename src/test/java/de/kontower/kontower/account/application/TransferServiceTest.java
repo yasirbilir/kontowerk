@@ -12,6 +12,7 @@ import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.SameAccountTransferException;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;

@@ -8,15 +8,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import de.kontower.kontower.account.application.ConcurrencyConflictException;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.OpenAccountService;
-import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
+import de.kontower.kontower.shared.application.TransactionRunner;
 import java.time.Clock;
 import java.util.UUID;
 import java.util.function.Supplier;

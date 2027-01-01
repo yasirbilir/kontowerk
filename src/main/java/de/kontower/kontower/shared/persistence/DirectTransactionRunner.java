@@ -1,6 +1,6 @@
-package de.kontower.kontower.account.infrastructure.persistence;
+package de.kontower.kontower.shared.persistence;
 
-import de.kontower.kontower.account.application.TransactionRunner;
+import de.kontower.kontower.shared.application.TransactionRunner;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;

@@ -3,10 +3,10 @@ package de.kontower.kontower.account.infrastructure.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import de.kontower.kontower.account.application.ConcurrencyConflictException;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Currency;

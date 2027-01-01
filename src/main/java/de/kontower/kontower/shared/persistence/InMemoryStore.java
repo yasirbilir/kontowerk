@@ -1,4 +1,4 @@
-package de.kontower.kontower.account.infrastructure.persistence;
+package de.kontower.kontower.shared.persistence;
 
 /**
  * In-memory state that {@link DirectTransactionRunner} can roll back. Used only by the in-memory

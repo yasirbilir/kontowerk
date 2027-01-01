@@ -1,8 +1,9 @@
 package de.kontower.kontower.account.infrastructure.persistence;
 
-import de.kontower.kontower.account.application.ConcurrencyConflictException;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
+import de.kontower.kontower.shared.persistence.InMemoryStore;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;

@@ -3,6 +3,7 @@ package de.kontower.kontower.account.infrastructure.persistence;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Iban;
+import de.kontower.kontower.shared.persistence.InMemoryStore;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
