@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import de.kontower.kontower.identity.application.TokenIssuer;
+import de.kontower.kontower.identity.application.UserRepository;
+import de.kontower.kontower.support.identity.TestLogins;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.time.LocalDate;
 import java.util.Map;
@@ -16,6 +19,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** The customer endpoints in the {@code postgres} profile. */
 @PostgresIntegrationTest
@@ -27,16 +32,28 @@ class CustomerApiPostgresTest {
     @Autowired
     private JdbcClient jdbc;
 
+    private TestLogins logins;
+
+    @Autowired
+    void createLogins(UserRepository users, TokenIssuer tokenIssuer) {
+        logins = new TestLogins(users, tokenIssuer);
+    }
+
+    /** As an employee, who may do everything except for transfers. */
+    private ResultActions perform(MockHttpServletRequestBuilder request) throws Exception {
+        return mockMvc.perform(request.with(logins.employee()));
+    }
+
     @Test
     void customerCreatedViaPostIsStoredInPostgresAndReadableViaGet() throws Exception {
-        String created = mockMvc.perform(post("/customers")
+        String created = perform(post("/customers")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"firstName\":\"Ada\",\"lastName\":\"Lovelace\",\"dateOfBirth\":\"1990-05-17\"}"))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         String id = JsonPath.read(created, "$.customerId");
 
-        mockMvc.perform(get("/customers/{id}", id))
+        perform(get("/customers/{id}", id))
                 .andExpect(status().isOk())
                 .andExpect(content().string(created));
 
@@ -56,6 +73,6 @@ class CustomerApiPostgresTest {
 
     @Test
     void unknownCustomerReturns404() throws Exception {
-        mockMvc.perform(get("/customers/{id}", UUID.randomUUID())).andExpect(status().isNotFound());
+        perform(get("/customers/{id}", UUID.randomUUID())).andExpect(status().isNotFound());
     }
 }

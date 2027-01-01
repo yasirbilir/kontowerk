@@ -19,7 +19,11 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.identity.application.TokenIssuer;
+import de.kontower.kontower.identity.application.UserRepository;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestLogins;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -38,6 +42,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 /**
  * MVC tests for {@code /accounts/{accountId}/transfers} with the real Spring wiring and the
@@ -73,11 +78,30 @@ class AccountTransferApiTest {
     }
 
     private Account openAccount(String balance, String currency, AccountStatus status) {
-        Account opened = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
+        Account opened = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
         Account account = new Account(opened.id(), opened.customerId(), opened.iban(),
                 Money.of(new BigDecimal(balance), Currency.getInstance(currency)), status);
         accountRepository.save(account);
         return account;
+    }
+
+    private TestLogins logins;
+
+    @Autowired
+    void createLogins(UserRepository users, TokenIssuer tokenIssuer) {
+        logins = new TestLogins(users, tokenIssuer);
+    }
+
+    /** As an employee, who may do everything except for transfers. */
+    private ResultActions perform(MockHttpServletRequestBuilder request) throws Exception {
+        return mockMvc.perform(request.with(logins.employee()));
+    }
+
+    /** Logs in the owner of the source account; for an unknown account any other customer. */
+    private RequestPostProcessor ownerOf(Object accountId) {
+        return logins.customer(accountId instanceof UUID id
+                ? accountRepository.findById(id).map(Account::customerId).orElse(source.customerId())
+                : source.customerId());
     }
 
     private static String json(String targetIban, String amount, String currency) {
@@ -86,12 +110,13 @@ class AccountTransferApiTest {
 
     private ResultActions transfer(Object accountId, Object key, String json) throws Exception {
         MockHttpServletRequestBuilder request = post("/accounts/{accountId}/transfers", accountId)
+                .with(ownerOf(accountId))
                 .contentType(MediaType.APPLICATION_JSON).content(json);
         return mockMvc.perform(key == null ? request : request.header("Idempotency-Key", key));
     }
 
     private ResultActions history(Object accountId, String query) throws Exception {
-        return mockMvc.perform(get("/accounts/" + accountId + "/transfers" + query));
+        return perform(get("/accounts/" + accountId + "/transfers" + query));
     }
 
     private void assertBalances(String sourceBalance, String targetBalance) {

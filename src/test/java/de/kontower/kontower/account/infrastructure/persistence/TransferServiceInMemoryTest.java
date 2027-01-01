@@ -11,6 +11,7 @@ import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -42,12 +43,18 @@ class TransferServiceInMemoryTest {
     private final DirectTransactionRunner runner = new DirectTransactionRunner(accounts, transfers);
     private final UUID a = UUID.randomUUID();
     private final UUID b = UUID.randomUUID();
+    private final UUID customerOfA = UUID.randomUUID();
+    private final UUID customerOfB = UUID.randomUUID();
     private final UUID key = UUID.randomUUID();
 
     @BeforeEach
     void storeAccounts() {
-        accounts.save(new Account(a, UUID.randomUUID(), IBAN_A, eur("100.00"), AccountStatus.ACTIVE));
-        accounts.save(new Account(b, UUID.randomUUID(), IBAN_B, eur("100.00"), AccountStatus.ACTIVE));
+        accounts.save(new Account(a, customerOfA, IBAN_A, eur("100.00"), AccountStatus.ACTIVE));
+        accounts.save(new Account(b, customerOfB, IBAN_B, eur("100.00"), AccountStatus.ACTIVE));
+    }
+
+    private Caller ownerOf(UUID accountId) {
+        return Caller.customer(accountId.equals(a) ? customerOfA : customerOfB);
     }
 
     @Test
@@ -86,14 +93,14 @@ class TransferServiceInMemoryTest {
     }
 
     private void assertFailureLeavesNothingBehind(AccountRepository failingAccounts, TransferRepository failingTransfers) {
-        assertThatThrownBy(() -> service(failingAccounts, failingTransfers).transfer(a, IBAN_B, eur("10.00"), key))
+        assertThatThrownBy(() -> service(failingAccounts, failingTransfers).transfer(ownerOf(a), a, IBAN_B, eur("10.00"), key))
                 .hasMessage("storage failed");
 
         assertThat(balance(a)).isEqualTo(eur("100.00"));
         assertThat(balance(b)).isEqualTo(eur("100.00"));
         assertThat(transfers.findByIdempotencyKey(a, key)).isEmpty();
 
-        service(accounts, transfers).transfer(a, IBAN_B, eur("10.00"), key);
+        service(accounts, transfers).transfer(ownerOf(a), a, IBAN_B, eur("10.00"), key);
 
         assertThat(balance(a)).isEqualTo(eur("90.00"));
         assertThat(balance(b)).isEqualTo(eur("110.00"));
@@ -104,7 +111,7 @@ class TransferServiceInMemoryTest {
     void parallelRequestsWithTheSameKeyMoveTheMoneyOnce() throws Exception {
         TransferService service = service(accounts, transfers);
 
-        List<Transfer> results = inParallel(8, () -> service.transfer(a, IBAN_B, eur("10.00"), key));
+        List<Transfer> results = inParallel(8, () -> service.transfer(ownerOf(a), a, IBAN_B, eur("10.00"), key));
 
         assertThat(new HashSet<>(results)).hasSize(1);
         assertThat(balance(a)).isEqualTo(eur("90.00"));
@@ -135,7 +142,8 @@ class TransferServiceInMemoryTest {
             int moved = 0;
             for (int i = 0; i < 500; i++) {
                 try {
-                    service.transfer(fromA ? a : b, fromA ? IBAN_B : IBAN_A, eur("0.0" + cents), UUID.randomUUID());
+                    service.transfer(ownerOf(fromA ? a : b), fromA ? a : b, fromA ? IBAN_B : IBAN_A,
+                            eur("0.0" + cents), UUID.randomUUID());
                     moved += cents;
                 } catch (IllegalStateException e) {
                     assertThat(e).hasMessage("storage failed");

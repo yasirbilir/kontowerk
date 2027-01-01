@@ -119,12 +119,14 @@ method. Its IBANs demonstrate the structure and the MOD-97 algorithm only.
 ## REST API: open an account
 
 `POST /accounts` opens a new account through `OpenAccountService` and returns it.
-No authentication is implemented yet.
+Every request needs an access token from `POST /login`. What each role may do, and the answers `401` and
+`403`, are described in the [README](../README.md#access-rights).
 
 ### Request
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"customerId":"3f2c1a9e-8b4d-4e6f-9a12-5c7d8e9f0a1b"}'
 ```
@@ -180,7 +182,7 @@ default error JSON. Neither contains stack traces. Example `400` body:
 | `400 Bad Request` | `customerId` missing or `null`, not a valid UUID, malformed JSON, or no body |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | request body is not `application/json` |
-| `422 Unprocessable Content` | the customer does not exist or is `BLOCKED`; both get the same answer, and no account number is used |
+| `422 Unprocessable Content` | the customer does not exist, is `BLOCKED` or is somebody else than the calling customer; all get the same answer, and no account number is used |
 | `500 Internal Server Error` | unexpected server-side failure, e.g. the branch's account-number range is exhausted |
 
 ## REST API: get an account
@@ -188,14 +190,15 @@ default error JSON. Neither contains stack traces. Example `400` body:
 `GET /accounts/{accountId}` returns an existing account in the same JSON format as `POST /accounts`.
 
 ```bash
-curl -i http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c
+curl -i http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 | Status | When |
 |---|---|
 | `200 OK` | account found; body as in the `201` response above |
 | `400 Bad Request` | `accountId` is not a valid UUID |
-| `404 Not Found` | no account with this id exists |
+| `404 Not Found` | no account with this id exists, or it belongs to somebody else |
 | `409 Conflict` | the request conflicted with a concurrent change and can be retried |
 
 Example `404` body (`application/problem+json`):
@@ -215,6 +218,7 @@ account is opened, and never changes; `DepositService` changes only the balance 
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/deposits \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"amount":25.50,"currency":"EUR"}'
 ```
@@ -228,7 +232,7 @@ curl -i -X POST http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629f
 |---|---|
 | `200 OK` | money deposited; the body contains the new balance |
 | `400 Bad Request` | `amount` or `currency` missing or invalid, malformed JSON, or `accountId` is not a valid UUID |
-| `404 Not Found` | no account with this id exists |
+| `404 Not Found` | no account with this id exists, or it belongs to somebody else |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | request body is not `application/json` |
 | `422 Unprocessable Content` | the account is `FROZEN` or `CLOSED`, or has another currency |
@@ -247,6 +251,7 @@ Both balances and the transfer record are stored in one transaction.
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/transfers \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: 7c1f0c1e-6f0b-4f0e-9d55-0f6f7f0f2a11' \
   -d '{"targetIban":"DE39100200300010000002","amount":25.50,"currency":"EUR"}'
@@ -276,7 +281,7 @@ Response body:
 |---|---|
 | `201 Created` | money transferred, or the same request was already carried out with this key; both give the same body |
 | `400 Bad Request` | header or field missing or invalid, malformed JSON, or `accountId` is not a valid UUID |
-| `404 Not Found` | the account in the path does not exist |
+| `404 Not Found` | the account in the path does not exist or belongs to somebody else |
 | `409 Conflict` | the request conflicted with a concurrent change and stored nothing; send it again with the same key |
 | `415 Unsupported Media Type` | request body is not `application/json` |
 | `422 Unprocessable Content` | a rule rejects the transfer, see below |
@@ -297,7 +302,8 @@ through `GetTransferHistoryService`, newest first, as a JSON array in the format
 not included. Of the other account, only the IBAN is shown.
 
 ```bash
-curl -i 'http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/transfers?page=0&size=20'
+curl -i 'http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/transfers?page=0&size=20' \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 | Query parameter | Default | Allowed |
@@ -309,5 +315,5 @@ curl -i 'http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/tra
 |---|---|
 | `200 OK` | list returned; `[]` if there are no transfers on this page |
 | `400 Bad Request` | `accountId`, `page` or `size` is invalid |
-| `404 Not Found` | no account with this id exists |
+| `404 Not Found` | no account with this id exists, or it belongs to somebody else |
 | `409 Conflict` | the request conflicted with a concurrent change and can be retried |

@@ -15,14 +15,20 @@ import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.exception.GlobalExceptionHandler;
 import java.time.Clock;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -42,8 +48,21 @@ class AccountControllerConflictTest {
             new DepositService(repository, conflicting),
             new TransferService(repository, transfers, conflicting, Clock.systemUTC()),
             new GetTransferHistoryService(repository, transfers, conflicting)))
+            .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+
+    /** Without the security filters, which would normally do this. */
+    @BeforeEach
+    void logIn() {
+        SecurityContextHolder.getContext().setAuthentication(
+                new TestingAuthenticationToken(Caller.customer(UUID.randomUUID()), null));
+    }
+
+    @AfterEach
+    void logOut() {
+        SecurityContextHolder.clearContext();
+    }
 
     @Test
     void conflictOnPostReturns409ProblemDetail() throws Exception {

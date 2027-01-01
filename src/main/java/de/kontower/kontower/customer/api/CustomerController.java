@@ -7,12 +7,15 @@ import de.kontower.kontower.customer.application.CustomerNotFoundException;
 import de.kontower.kontower.customer.application.GetCustomerService;
 import de.kontower.kontower.customer.domain.Customer;
 import de.kontower.kontower.customer.domain.InvalidCustomerDataException;
+import de.kontower.kontower.shared.application.Caller;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,8 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * REST entry point of the customer module. Translates HTTP to use-case calls; contains no business rules.
- * <p>
- * Development API: there is no authentication yet, so every client can read personal data.
+ * Employees create customers; somebody without a login registers with {@code POST /registrations}.
  */
 @RestController
 @RequestMapping("/customers")
@@ -39,6 +41,7 @@ public class CustomerController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('EMPLOYEE')")
     public ResponseEntity<CustomerResponse> createCustomer(@Valid @RequestBody CreateCustomerRequest request) {
         Customer customer = createCustomerService.createCustomer(
                 request.firstName(), request.lastName(), request.dateOfBirth());
@@ -47,8 +50,9 @@ public class CustomerController {
     }
 
     @GetMapping("/{customerId}")
-    public ResponseEntity<CustomerResponse> getCustomer(@PathVariable UUID customerId) {
-        return ResponseEntity.ok(CustomerResponse.from(getCustomerService.getCustomer(customerId)));
+    public ResponseEntity<CustomerResponse> getCustomer(
+            @AuthenticationPrincipal Caller caller, @PathVariable UUID customerId) {
+        return ResponseEntity.ok(CustomerResponse.from(getCustomerService.getCustomer(caller, customerId)));
     }
 
     /** Maps the use case's "not found" outcome to a 404 problem detail; scoped to this controller. */

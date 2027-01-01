@@ -18,7 +18,10 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.customer.application.CustomerRepository;
 import de.kontower.kontower.customer.domain.Customer;
+import de.kontower.kontower.identity.application.TokenIssuer;
+import de.kontower.kontower.identity.application.UserRepository;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestLogins;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -31,6 +34,7 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /**
  * End-to-end MVC tests for the account endpoints with the real Spring wiring
@@ -58,12 +62,24 @@ class AccountControllerTest {
     @Autowired
     private CustomerRepository customerRepository;
 
+    private TestLogins logins;
+
+    @Autowired
+    void createLogins(UserRepository users, TokenIssuer tokenIssuer) {
+        logins = new TestLogins(users, tokenIssuer);
+    }
+
+    /** As an employee, who may do everything except for transfers. */
+    private ResultActions perform(MockHttpServletRequestBuilder request) throws Exception {
+        return mockMvc.perform(request.with(logins.employee()));
+    }
+
     private UUID newCustomer() {
         return TestCustomers.newCustomer(createCustomerService);
     }
 
     private ResultActions postAccounts(String json) throws Exception {
-        return mockMvc.perform(post("/accounts").contentType(MediaType.APPLICATION_JSON).content(json));
+        return perform(post("/accounts").contentType(MediaType.APPLICATION_JSON).content(json));
     }
 
     private static String body(UUID customerId) {
@@ -135,7 +151,7 @@ class AccountControllerTest {
         String location = created.getHeader("Location");
 
         assertThat(location).isEqualTo("/accounts/" + accountId);
-        mockMvc.perform(get(location))
+        perform(get(location))
                 .andExpect(status().isOk())
                 .andExpect(content().string(createdJson));
     }
@@ -172,13 +188,13 @@ class AccountControllerTest {
 
     @Test
     void missingBodyReturnsBadRequest() throws Exception {
-        mockMvc.perform(post("/accounts").contentType(MediaType.APPLICATION_JSON))
+        perform(post("/accounts").contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
     void nonJsonContentTypeReturnsUnsupportedMediaType() throws Exception {
-        mockMvc.perform(post("/accounts").contentType(MediaType.TEXT_PLAIN).content("hello"))
+        perform(post("/accounts").contentType(MediaType.TEXT_PLAIN).content("hello"))
                 .andExpect(status().isUnsupportedMediaType());
     }
 
@@ -192,7 +208,7 @@ class AccountControllerTest {
         String accountId = JsonPath.read(created, "$.accountId");
         String iban = JsonPath.read(created, "$.iban");
 
-        mockMvc.perform(get("/accounts/{accountId}", accountId))
+        perform(get("/accounts/{accountId}", accountId))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.*", hasSize(6)))
@@ -210,7 +226,7 @@ class AccountControllerTest {
                 .andReturn().getResponse().getContentAsString();
         String accountId = JsonPath.read(created, "$.accountId");
 
-        String fetched = mockMvc.perform(get("/accounts/{accountId}", accountId))
+        String fetched = perform(get("/accounts/{accountId}", accountId))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
@@ -221,7 +237,7 @@ class AccountControllerTest {
     void getUnknownAccountReturnsNotFound() throws Exception {
         UUID unknownId = UUID.randomUUID();
 
-        mockMvc.perform(get("/accounts/{accountId}", unknownId))
+        perform(get("/accounts/{accountId}", unknownId))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(404))
@@ -232,7 +248,7 @@ class AccountControllerTest {
 
     @Test
     void getWithInvalidUuidReturnsBadRequest() throws Exception {
-        mockMvc.perform(get("/accounts/{accountId}", "not-a-uuid"))
+        perform(get("/accounts/{accountId}", "not-a-uuid"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(400))
@@ -304,12 +320,12 @@ class AccountControllerTest {
     }
 
     private ResultActions postDeposit(Object accountId, String json) throws Exception {
-        return mockMvc.perform(post("/accounts/{accountId}/deposits", accountId)
+        return perform(post("/accounts/{accountId}/deposits", accountId)
                 .contentType(MediaType.APPLICATION_JSON).content(json));
     }
 
     private void expectBalance(String accountId, String balance) throws Exception {
-        mockMvc.perform(get("/accounts/{accountId}", accountId))
+        perform(get("/accounts/{accountId}", accountId))
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("\"balance\":" + balance + ",")));
     }
@@ -334,7 +350,7 @@ class AccountControllerTest {
                 .andExpect(content().string(containsString("\"balance\":25.50,")))
                 .andReturn().getResponse().getContentAsString();
 
-        mockMvc.perform(get("/accounts/{accountId}", accountId))
+        perform(get("/accounts/{accountId}", accountId))
                 .andExpect(status().isOk())
                 .andExpect(content().string(response));
     }

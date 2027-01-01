@@ -12,6 +12,7 @@ import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.SameAccountTransferException;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -56,6 +57,10 @@ class TransferServiceTest {
         return account;
     }
 
+    private static Caller ownerOf(Account account) {
+        return Caller.customer(account.customerId());
+    }
+
     private static Money eur(String amount) {
         return Money.of(new BigDecimal(amount), EUR);
     }
@@ -64,7 +69,7 @@ class TransferServiceTest {
 
     @Test
     void movesTheMoneyAndReturnsTheStoredTransfer() {
-        Transfer result = service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key);
+        Transfer result = service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key);
 
         assertThat(source.balance()).isEqualTo(eur("70.00"));
         assertThat(target.balance()).isEqualTo(eur("50.00"));
@@ -75,7 +80,7 @@ class TransferServiceTest {
 
     @Test
     void doesEverythingInOneReadWriteTransaction() {
-        service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key);
+        service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key);
 
         assertThat(transactions.readWriteTransactions).isEqualTo(1);
         assertThat(transactions.readOnlyTransactions).isZero();
@@ -87,11 +92,11 @@ class TransferServiceTest {
     void savesTheLowerIdFirstInBothDirectionsAndTheTransferLast() {
         List<String> expected = List.of("save account " + LOWER_ID, "save account " + HIGHER_ID, "save transfer");
 
-        service.transfer(LOWER_ID, TARGET_IBAN, eur("10.00"), key);
+        service.transfer(ownerOf(source), LOWER_ID, TARGET_IBAN, eur("10.00"), key);
         assertThat(saves()).isEqualTo(expected);
 
         calls.clear();
-        service.transfer(HIGHER_ID, SOURCE_IBAN, eur("10.00"), key);
+        service.transfer(ownerOf(target), HIGHER_ID, SOURCE_IBAN, eur("10.00"), key);
         assertThat(saves()).isEqualTo(expected);
     }
 
@@ -101,7 +106,7 @@ class TransferServiceTest {
      */
     @Test
     void readsTheSourceAccountBeforeLookingUpTheKey() {
-        service.transfer(source.id(), TARGET_IBAN, eur("10.00"), key);
+        service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("10.00"), key);
 
         assertThat(calls).startsWith("find account " + source.id(), "find transfer");
     }
@@ -112,10 +117,32 @@ class TransferServiceTest {
     void unknownSourceAccountIsNotFound() {
         UUID unknown = UUID.randomUUID();
 
-        assertThatThrownBy(() -> service.transfer(unknown, TARGET_IBAN, eur("10.00"), key))
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), unknown, TARGET_IBAN, eur("10.00"), key))
                 .isInstanceOfSatisfying(AccountNotFoundException.class,
                         e -> assertThat(e.accountId()).isEqualTo(unknown));
         assertThat(saves()).isEmpty();
+    }
+
+    /** The same answer as for an unknown account, also for an employee. */
+    @Test
+    void onlyTheOwnerCanTransfer() {
+        for (Caller other : List.of(ownerOf(target), Caller.employee())) {
+            assertThatThrownBy(() -> service.transfer(other, source.id(), TARGET_IBAN, eur("10.00"), key))
+                    .isInstanceOf(AccountNotFoundException.class);
+        }
+        assertThat(saves()).isEmpty();
+    }
+
+    /** Somebody who learned a key must not get the transfer that was made with it. */
+    @Test
+    void earlierTransferIsNotRevealedToAnotherCustomer() {
+        service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key);
+        calls.clear();
+
+        assertThatThrownBy(() -> service.transfer(ownerOf(target), source.id(), TARGET_IBAN, eur("30.00"), key))
+                .isInstanceOf(AccountNotFoundException.class);
+
+        assertThat(calls).containsExactly("find account " + source.id());
     }
 
     @Test
@@ -145,7 +172,7 @@ class TransferServiceTest {
     }
 
     private void assertRejected(Iban targetIban, String amount, Class<? extends Exception> type, String message) {
-        assertThatThrownBy(() -> service.transfer(source.id(), targetIban, eur(amount), key))
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), targetIban, eur(amount), key))
                 .isExactlyInstanceOf(type)
                 .hasMessage(message);
         assertThat(source.balance()).isEqualTo(eur("100.00"));
@@ -157,10 +184,10 @@ class TransferServiceTest {
 
     @Test
     void repeatedRequestReturnsTheFirstTransferAndMovesNoMoney() {
-        Transfer first = service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key);
+        Transfer first = service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key);
         calls.clear();
 
-        Transfer repeated = service.transfer(source.id(), TARGET_IBAN, eur("30"), key);
+        Transfer repeated = service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30"), key);
 
         assertThat(repeated).isEqualTo(first);
         assertThat(source.balance()).isEqualTo(eur("70.00"));
@@ -169,25 +196,27 @@ class TransferServiceTest {
     }
 
     @Test
-    void repeatedRequestDoesNotDependOnTheCurrentStateOfTheSourceAccount() {
-        Transfer first = service.transfer(source.id(), TARGET_IBAN, eur("100.00"), key);
+    void repeatedRequestDoesNotDependOnTheStatusOfTheSourceAccount() {
+        Transfer first = service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("100.00"), key);
 
         source.close();
-        assertThat(service.transfer(source.id(), TARGET_IBAN, eur("100.00"), key)).isEqualTo(first);
+        assertThat(service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("100.00"), key)).isEqualTo(first);
 
+        // Without the account nobody can be recognized as its owner. The application never deletes accounts.
         accounts.byId.remove(source.id());
-        assertThat(service.transfer(source.id(), TARGET_IBAN, eur("100.00"), key)).isEqualTo(first);
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("100.00"), key))
+                .isInstanceOf(AccountNotFoundException.class);
     }
 
     @Test
     void usedKeyWithOtherContentIsRejected() {
-        service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key);
+        service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key);
         calls.clear();
 
-        assertThatThrownBy(() -> service.transfer(source.id(), TARGET_IBAN, eur("30.01"), key))
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.01"), key))
                 .isInstanceOf(IdempotencyKeyReusedException.class)
                 .hasMessage("the idempotency key was already used for a different transfer");
-        assertThatThrownBy(() -> service.transfer(source.id(), UNKNOWN_IBAN, eur("30.00"), key))
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), UNKNOWN_IBAN, eur("30.00"), key))
                 .isInstanceOf(IdempotencyKeyReusedException.class);
         assertThat(source.balance()).isEqualTo(eur("70.00"));
         assertThat(saves()).isEmpty();
@@ -195,9 +224,9 @@ class TransferServiceTest {
 
     @Test
     void sameKeyOfAnotherSourceAccountIsASeparateTransfer() {
-        Transfer first = service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key);
+        Transfer first = service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key);
 
-        Transfer other = service.transfer(target.id(), SOURCE_IBAN, eur("30.00"), key);
+        Transfer other = service.transfer(ownerOf(target), target.id(), SOURCE_IBAN, eur("30.00"), key);
 
         assertThat(other.id()).isNotEqualTo(first.id());
         assertThat(other.sourceAccountId()).isEqualTo(target.id());
@@ -214,7 +243,7 @@ class TransferServiceTest {
             throw new ConcurrencyConflictException(new RuntimeException("stale"));
         };
 
-        assertThat(service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key)).isEqualTo(winner);
+        assertThat(service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key)).isEqualTo(winner);
 
         assertThat(transactions.readWriteTransactions).isEqualTo(1);
         assertThat(transactions.readOnlyTransactions).isEqualTo(1);
@@ -228,7 +257,7 @@ class TransferServiceTest {
             throw new ConcurrencyConflictException(new RuntimeException("stale"));
         };
 
-        assertThatThrownBy(() -> service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key))
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key))
                 .isInstanceOf(IdempotencyKeyReusedException.class);
     }
 
@@ -239,7 +268,7 @@ class TransferServiceTest {
             throw conflict;
         };
 
-        assertThatThrownBy(() -> service.transfer(source.id(), TARGET_IBAN, eur("30.00"), key)).isSameAs(conflict);
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key)).isSameAs(conflict);
         assertThat(transfers.stored).isEmpty();
     }
 
@@ -250,10 +279,11 @@ class TransferServiceTest {
 
     @Test
     void rejectsNullArguments() {
-        assertNullRejected("sourceAccountId", () -> service.transfer(null, TARGET_IBAN, eur("1.00"), key));
-        assertNullRejected("targetIban", () -> service.transfer(source.id(), null, eur("1.00"), key));
-        assertNullRejected("amount", () -> service.transfer(source.id(), TARGET_IBAN, null, key));
-        assertNullRejected("idempotencyKey", () -> service.transfer(source.id(), TARGET_IBAN, eur("1.00"), null));
+        assertNullRejected("caller", () -> service.transfer(null, source.id(), TARGET_IBAN, eur("1.00"), key));
+        assertNullRejected("sourceAccountId", () -> service.transfer(ownerOf(source), null, TARGET_IBAN, eur("1.00"), key));
+        assertNullRejected("targetIban", () -> service.transfer(ownerOf(source), source.id(), null, eur("1.00"), key));
+        assertNullRejected("amount", () -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, null, key));
+        assertNullRejected("idempotencyKey", () -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("1.00"), null));
         assertThat(transactions.readWriteTransactions).isZero();
     }
 

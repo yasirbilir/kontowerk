@@ -18,12 +18,14 @@ import de.kontower.kontower.identity.application.CustomerRegistration;
 import de.kontower.kontower.identity.application.EmailAlreadyUsedException;
 import de.kontower.kontower.identity.application.PasswordHasher;
 import de.kontower.kontower.identity.application.RegisterCustomerUserService;
+import de.kontower.kontower.identity.application.TokenIssuer;
 import de.kontower.kontower.identity.application.UserRepository;
 import de.kontower.kontower.identity.domain.Email;
 import de.kontower.kontower.identity.domain.RawPassword;
 import de.kontower.kontower.identity.domain.Role;
 import de.kontower.kontower.identity.domain.User;
 import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.support.identity.TestLogins;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -67,6 +69,8 @@ abstract class RegistrationContract {
     private PasswordHasher passwordHasher;
     @Autowired
     private TransactionRunner transactionRunner;
+    @Autowired
+    private TokenIssuer tokenIssuer;
     @Autowired
     private LoggingSystem loggingSystem;
 
@@ -116,7 +120,7 @@ abstract class RegistrationContract {
         assertThat(user.passwordHash().value()).startsWith("{bcrypt}").doesNotContain(PASSWORD);
         String customerId = JsonPath.read(json, "$.customerId");
         assertThat(user.customerId().orElseThrow()).hasToString(customerId);
-        mockMvc.perform(get("/customers/{id}", customerId))
+        mockMvc.perform(get("/customers/{id}", customerId).with(new TestLogins(users, tokenIssuer).employee()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.firstName").value("Ada"))
                 .andExpect(jsonPath("$.lastName").value("Lovelace"))
@@ -213,6 +217,16 @@ abstract class RegistrationContract {
             }
 
             @Override
+            public boolean saveFirstEmployee(User employee) {
+                throw new AssertionError("not needed");
+            }
+
+            @Override
+            public Optional<User> findById(UUID id) {
+                return users.findById(id);
+            }
+
+            @Override
             public Optional<User> findByEmail(Email address) {
                 return users.findByEmail(address);
             }
@@ -234,6 +248,16 @@ abstract class RegistrationContract {
             @Override
             public void save(User user) {
                 users.save(user);
+            }
+
+            @Override
+            public boolean saveFirstEmployee(User employee) {
+                throw new AssertionError("not needed");
+            }
+
+            @Override
+            public Optional<User> findById(UUID id) {
+                return users.findById(id);
             }
 
             @Override

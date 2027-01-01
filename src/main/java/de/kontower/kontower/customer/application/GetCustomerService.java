@@ -1,6 +1,7 @@
 package de.kontower.kontower.customer.application;
 
 import de.kontower.kontower.customer.domain.Customer;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import java.util.Objects;
 import java.util.UUID;
@@ -20,6 +21,24 @@ public class GetCustomerService {
     }
 
     /**
+     * For a request of a user: a customer sees only itself, an employee everybody.
+     *
+     * @throws NullPointerException      if an argument is null
+     * @throws CustomerNotFoundException if no customer with this id exists, or the caller may not see
+     *                                   it; the two cannot be told apart
+     */
+    public Customer getCustomer(Caller caller, UUID customerId) {
+        Objects.requireNonNull(caller, "caller must not be null");
+        Objects.requireNonNull(customerId, "customerId must not be null");
+        if (!caller.mayAccess(customerId)) {
+            throw new CustomerNotFoundException(customerId);
+        }
+        return getCustomer(customerId);
+    }
+
+    /**
+     * For other modules, which ask on behalf of the application and not of a user.
+     *
      * @throws NullPointerException      if {@code customerId} is null
      * @throws CustomerNotFoundException if no customer with this id exists
      */

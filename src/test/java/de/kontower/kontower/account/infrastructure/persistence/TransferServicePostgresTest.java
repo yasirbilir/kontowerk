@@ -15,6 +15,7 @@ import de.kontower.kontower.account.domain.InsufficientFundsException;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
 import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.support.customer.TestCustomers;
@@ -91,15 +92,19 @@ class TransferServicePostgresTest {
     }
 
     private Account openAccountWith100() {
-        Account account = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
+        Account account = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
         return depositService.deposit(account.id(), eur("100.00"));
+    }
+
+    private static Caller ownerOf(Account account) {
+        return Caller.customer(account.customerId());
     }
 
     // --- one transaction ---
 
     @Test
     void storesBothBalancesAndTheTransfer() {
-        Transfer transfer = transferService.transfer(a.id(), b.iban(), eur("10.00"), UUID.randomUUID());
+        Transfer transfer = transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), UUID.randomUUID());
 
         assertAccounts("90.00", "110.00", 2);
         assertThat(storedTransferIds()).containsExactly(transfer.id());
@@ -115,7 +120,7 @@ class TransferServicePostgresTest {
             }
         });
 
-        assertThatThrownBy(() -> failing.transfer(a.id(), b.iban(), eur("10.00"), UUID.randomUUID()))
+        assertThatThrownBy(() -> failing.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), UUID.randomUUID()))
                 .hasMessage("storage failed");
 
         assertNothingChanged();
@@ -134,7 +139,7 @@ class TransferServicePostgresTest {
             }
         }, transferRepository);
 
-        assertThatThrownBy(() -> failing.transfer(a.id(), b.iban(), eur("10.00"), UUID.randomUUID()))
+        assertThatThrownBy(() -> failing.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), UUID.randomUUID()))
                 .hasMessage("storage failed");
 
         assertNothingChanged();
@@ -145,12 +150,12 @@ class TransferServicePostgresTest {
     @Test
     void repeatedRequestReturnsTheStoredTransferEvenIfTheSourceIsClosedMeanwhile() {
         UUID key = UUID.randomUUID();
-        Transfer first = transferService.transfer(a.id(), b.iban(), eur("100.00"), key);
+        Transfer first = transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("100.00"), key);
         Account source = accountRepository.findById(a.id()).orElseThrow();
         source.close();
         accountRepository.save(source);
 
-        assertThat(transferService.transfer(a.id(), b.iban(), eur("100.00"), key)).isEqualTo(first);
+        assertThat(transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("100.00"), key)).isEqualTo(first);
 
         assertThat(balance(a)).isEqualByComparingTo("0.00");
         assertThat(balance(b)).isEqualByComparingTo("200.00");
@@ -163,8 +168,8 @@ class TransferServicePostgresTest {
         TransferService service = service(accountRepository, new BothLookUpTheKeyBeforeAnySaves(transferRepository));
         UUID key = UUID.randomUUID();
 
-        CompletableFuture<Transfer> first = async(() -> service.transfer(a.id(), b.iban(), eur("10.00"), key));
-        CompletableFuture<Transfer> second = async(() -> service.transfer(a.id(), b.iban(), eur("10.00"), key));
+        CompletableFuture<Transfer> first = async(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key));
+        CompletableFuture<Transfer> second = async(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key));
 
         Transfer transfer = first.get(WAIT_SECONDS, TimeUnit.SECONDS);
         assertThat(second.get(WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(transfer);
@@ -177,8 +182,8 @@ class TransferServicePostgresTest {
         TransferService service = service(accountRepository, new BothLookUpTheKeyBeforeAnySaves(transferRepository));
         UUID key = UUID.randomUUID();
 
-        CompletableFuture<Transfer> ten = async(() -> service.transfer(a.id(), b.iban(), eur("10.00"), key));
-        CompletableFuture<Transfer> thirty = async(() -> service.transfer(a.id(), b.iban(), eur("30.00"), key));
+        CompletableFuture<Transfer> ten = async(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key));
+        CompletableFuture<Transfer> thirty = async(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("30.00"), key));
         Throwable tenFailure = failureOf(ten);
         Throwable thirtyFailure = failureOf(thirty);
 
@@ -195,7 +200,7 @@ class TransferServicePostgresTest {
     @Test
     void uniqueConstraintStopsARepeatedRequestThatMissedTheFirstTransfer() {
         UUID key = UUID.randomUUID();
-        Transfer first = transferService.transfer(a.id(), b.iban(), eur("10.00"), key);
+        Transfer first = transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key);
         AtomicInteger lookups = new AtomicInteger();
         AtomicBoolean constraintReached = new AtomicBoolean();
         TransferService service = service(accountRepository, new ForwardingTransferRepository(transferRepository) {
@@ -217,7 +222,7 @@ class TransferServicePostgresTest {
             }
         });
 
-        assertThat(service.transfer(a.id(), b.iban(), eur("10.00"), key)).isEqualTo(first);
+        assertThat(service.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key)).isEqualTo(first);
 
         assertThat(constraintReached).isTrue();
         assertAccounts("90.00", "110.00", 2);
@@ -232,8 +237,8 @@ class TransferServicePostgresTest {
         UUID firstKey = UUID.randomUUID();
         UUID secondKey = UUID.randomUUID();
 
-        CompletableFuture<Transfer> first = async(() -> service.transfer(a.id(), b.iban(), eur("80.00"), firstKey));
-        CompletableFuture<Transfer> second = async(() -> service.transfer(a.id(), b.iban(), eur("80.00"), secondKey));
+        CompletableFuture<Transfer> first = async(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("80.00"), firstKey));
+        CompletableFuture<Transfer> second = async(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("80.00"), secondKey));
         Throwable firstFailure = failureOf(first);
         Throwable secondFailure = failureOf(second);
 
@@ -243,7 +248,7 @@ class TransferServicePostgresTest {
         assertThat(storedTransferIds()).hasSize(1);
 
         UUID loserKey = firstFailure == null ? secondKey : firstKey;
-        assertThatThrownBy(() -> transferService.transfer(a.id(), b.iban(), eur("80.00"), loserKey))
+        assertThatThrownBy(() -> transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("80.00"), loserKey))
                 .isInstanceOf(InsufficientFundsException.class);
         assertAccounts("20.00", "180.00", 2);
     }
@@ -264,13 +269,13 @@ class TransferServicePostgresTest {
         }, transferRepository);
         UUID key = UUID.randomUUID();
 
-        assertThatThrownBy(() -> service.transfer(a.id(), b.iban(), eur("10.00"), key))
+        assertThatThrownBy(() -> service.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key))
                 .satisfies(TransferServicePostgresTest::assertOptimisticLockingConflict);
         assertThat(balance(a)).isEqualByComparingTo("100.00");
         assertThat(balance(b)).isEqualByComparingTo("105.00");
         assertThat(storedTransferIds()).isEmpty();
 
-        service.transfer(a.id(), b.iban(), eur("10.00"), key);
+        service.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key);
         assertThat(balance(a)).isEqualByComparingTo("90.00");
         assertThat(balance(b)).isEqualByComparingTo("115.00");
     }
@@ -304,11 +309,11 @@ class TransferServicePostgresTest {
         UUID backKey = UUID.randomUUID();
 
         CompletableFuture<Transfer> there =
-                async(() -> pausing.transfer(a.id(), b.iban(), eur("10.00"), UUID.randomUUID()));
+                async(() -> pausing.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), UUID.randomUUID()));
         CompletableFuture<Transfer> back;
         try {
             await(firstRowLocked);
-            back = async(() -> observed.transfer(b.id(), a.iban(), eur("30.00"), backKey));
+            back = async(() -> observed.transfer(ownerOf(b), b.id(), a.iban(), eur("30.00"), backKey));
             awaitASessionWaitingForALock();
             assertThat(backSavedAnAccount).isFalse();
         } finally {
@@ -320,7 +325,7 @@ class TransferServicePostgresTest {
         assertAccounts("90.00", "110.00", 2);
         assertThat(storedTransferIds()).containsExactly(first.id());
 
-        Transfer retried = transferService.transfer(b.id(), a.iban(), eur("30.00"), backKey);
+        Transfer retried = transferService.transfer(ownerOf(b), b.id(), a.iban(), eur("30.00"), backKey);
         assertAccounts("120.00", "80.00", 3);
         assertThat(storedTransferIds()).containsExactlyInAnyOrder(first.id(), retried.id());
     }
@@ -390,7 +395,7 @@ class TransferServicePostgresTest {
         UUID key = UUID.randomUUID();
         for (int attempt = 1; ; attempt++) {
             try {
-                transferService.transfer(from.id(), to, eur(amount), key);
+                transferService.transfer(ownerOf(from), from.id(), to, eur(amount), key);
                 return;
             } catch (ConcurrencyConflictException e) {
                 if (e.getCause() instanceof CannotAcquireLockException) {

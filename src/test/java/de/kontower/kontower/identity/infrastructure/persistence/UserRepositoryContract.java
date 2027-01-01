@@ -55,7 +55,10 @@ abstract class UserRepositoryContract {
         User loaded = repository.findByEmail(user.email()).orElseThrow();
 
         assertThat(loaded).isNotSameAs(user).usingRecursiveComparison().isEqualTo(user);
+        assertThat(repository.findById(user.id()).orElseThrow())
+                .isNotSameAs(user).usingRecursiveComparison().isEqualTo(user);
         assertThat(repository.findByEmail(newEmail())).isEmpty();
+        assertThat(repository.findById(UUID.randomUUID())).isEmpty();
     }
 
     @Test

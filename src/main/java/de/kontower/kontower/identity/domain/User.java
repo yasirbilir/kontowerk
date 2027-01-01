@@ -12,7 +12,7 @@ import java.util.UUID;
  * is defined solely by {@link #id()}. Only {@code status} changes, through {@link #lock} and
  * {@link #unlock}.
  * <p>
- * {@link #registerCustomer} creates a new user, {@link #restore} rebuilds a stored one.
+ * {@link #registerCustomer} and {@link #createEmployee} create a new user, {@link #restore} rebuilds a stored one.
  */
 public final class User {
 
@@ -40,6 +40,11 @@ public final class User {
     /** Creates a new {@code ACTIVE} user with the role {@code CUSTOMER} for the given customer. */
     public static User registerCustomer(UUID id, Email email, PasswordHash passwordHash, UUID customerId) {
         return new User(id, email, passwordHash, Role.CUSTOMER, customerId, UserStatus.ACTIVE);
+    }
+
+    /** Creates a new {@code ACTIVE} user with the role {@code EMPLOYEE}. */
+    public static User createEmployee(UUID id, Email email, PasswordHash passwordHash) {
+        return new User(id, email, passwordHash, Role.EMPLOYEE, null, UserStatus.ACTIVE);
     }
 
     /**

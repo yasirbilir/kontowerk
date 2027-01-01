@@ -3,10 +3,12 @@ package de.kontower.kontower.identity.infrastructure.persistence;
 import de.kontower.kontower.identity.application.EmailAlreadyUsedException;
 import de.kontower.kontower.identity.application.UserRepository;
 import de.kontower.kontower.identity.domain.Email;
+import de.kontower.kontower.identity.domain.Role;
 import de.kontower.kontower.identity.domain.User;
 import de.kontower.kontower.shared.persistence.ConstraintViolations;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
 
 /**
@@ -50,6 +52,26 @@ public class JpaUserRepositoryAdapter implements UserRepository {
             }
             throw e;
         }
+    }
+
+    /**
+     * The unique email address is not enough here: two instances could start with different addresses.
+     * The lock makes the second one wait until the first has committed, and only then look for employees.
+     */
+    @Override
+    public boolean saveFirstEmployee(User employee) {
+        repository.lockFirstEmployee();
+        if (repository.existsByRole(Role.EMPLOYEE)) {
+            return false;
+        }
+        save(employee);
+        return true;
+    }
+
+    @Override
+    public Optional<User> findById(UUID id) {
+        Objects.requireNonNull(id, "id must not be null");
+        return repository.findById(id).map(mapper::toDomain);
     }
 
     @Override

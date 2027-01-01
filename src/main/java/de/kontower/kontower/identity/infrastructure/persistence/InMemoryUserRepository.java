@@ -3,6 +3,7 @@ package de.kontower.kontower.identity.infrastructure.persistence;
 import de.kontower.kontower.identity.application.EmailAlreadyUsedException;
 import de.kontower.kontower.identity.application.UserRepository;
 import de.kontower.kontower.identity.domain.Email;
+import de.kontower.kontower.identity.domain.Role;
 import de.kontower.kontower.identity.domain.User;
 import de.kontower.kontower.shared.persistence.InMemoryStore;
 import java.util.HashMap;
@@ -43,6 +44,21 @@ public class InMemoryUserRepository implements UserRepository, InMemoryStore {
 
         // Like the PostgreSQL adapter: only the status of a stored user changes.
         usersById.put(user.id(), copyOf(stored == null ? user : stored, user));
+    }
+
+    @Override
+    public synchronized boolean saveFirstEmployee(User employee) {
+        if (usersById.values().stream().anyMatch(user -> user.role() == Role.EMPLOYEE)) {
+            return false;
+        }
+        save(employee);
+        return true;
+    }
+
+    @Override
+    public synchronized Optional<User> findById(UUID id) {
+        Objects.requireNonNull(id, "id must not be null");
+        return Optional.ofNullable(usersById.get(id)).map(user -> copyOf(user, user));
     }
 
     @Override
