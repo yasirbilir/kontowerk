@@ -13,8 +13,9 @@
 
 The two are independent. The customer number is never used as the account number, otherwise a
 customer could not own a second account and account numbers would leak customer identity.
-KontoWerk has no customer module yet; accounts currently reference their owner by a
-`UUID customerId`. The planned customer number has 10 digits but is not implemented.
+Customer numbers have 10 digits and come from their own sequence (`customer_number_seq`, starting at
+`1000000000`) in the customer module. Accounts reference their owner by the technical
+`UUID customerId`, not by the customer number. It is not checked yet whether that customer exists.
 
 ## KontoWerk numbering configuration
 
@@ -129,7 +130,7 @@ curl -i -X POST http://localhost:8080/accounts \
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `customerId` | UUID string | yes | id of the owning customer |
+| `customerId` | UUID string | yes | id of the owning customer; not checked yet |
 
 ### Successful response: `201 Created`
 
