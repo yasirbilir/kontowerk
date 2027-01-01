@@ -7,12 +7,19 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.account.infrastructure.customer.CustomerModuleDirectory;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.InMemoryAccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.customer.application.GetCustomerService;
+import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerNumberGenerator;
+import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerRepository;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
+import de.kontower.kontower.support.customer.TestCustomers;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Currency;
 import java.util.List;
@@ -25,16 +32,25 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 
-/** OpenAccountService wired with the real KontoWerk generator and the in-memory repository. */
+/** OpenAccountService wired with the real KontoWerk generator, customers and in-memory repositories. */
 class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     private final InMemoryAccountRepository repository = new InMemoryAccountRepository();
+    private final InMemoryCustomerRepository customers = new InMemoryCustomerRepository();
+    private final DirectTransactionRunner transactions = new DirectTransactionRunner(repository, customers);
+    private final CreateCustomerService createCustomerService = new CreateCustomerService(
+            customers, new InMemoryCustomerNumberGenerator(), transactions, Clock.systemUTC());
     private final OpenAccountService service = new OpenAccountService(
             repository,
+            new CustomerModuleDirectory(new GetCustomerService(customers, transactions)),
             new KontoWerkIbanGenerator(
                     new InMemoryAccountNumberSequence(),
                     new BankNumberingPolicy("10020030", "001")),
-            new DirectTransactionRunner());
+            transactions);
+
+    private UUID newCustomer() {
+        return TestCustomers.newCustomer(createCustomerService);
+    }
 
     private static String accountNumberOf(Account account) {
         return account.iban().value().substring(12);
@@ -42,7 +58,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void firstOpenedAccountGetsFirstKontoWerkIban() {
-        Account account = service.openAccount(UUID.randomUUID());
+        Account account = service.openAccount(newCustomer());
 
         assertThat(account.iban()).isEqualTo(Iban.of("DE66100200300010000001"));
         assertThat(repository.existsByIban(account.iban())).isTrue();
@@ -50,7 +66,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void openedAccountKeepsExistingDomainDefaults() {
-        Account account = service.openAccount(UUID.randomUUID());
+        Account account = service.openAccount(newCustomer());
 
         assertThat(account.status()).isEqualTo(AccountStatus.ACTIVE);
         assertThat(account.balance()).isEqualTo(Money.of(BigDecimal.ZERO, Currency.getInstance("EUR")));
@@ -58,7 +74,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void twoAccountsOfSameCustomerGetDifferentIbans() {
-        UUID customerId = UUID.randomUUID();
+        UUID customerId = newCustomer();
 
         Account first = service.openAccount(customerId);
         Account second = service.openAccount(customerId);
@@ -71,8 +87,8 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void differentCustomersGetDifferentAccountNumbers() {
-        Account first = service.openAccount(UUID.randomUUID());
-        Account second = service.openAccount(UUID.randomUUID());
+        Account first = service.openAccount(newCustomer());
+        Account second = service.openAccount(newCustomer());
 
         assertThat(accountNumberOf(first)).isNotEqualTo(accountNumberOf(second));
     }
@@ -91,7 +107,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
                 futures.add(executor.submit(() -> {
                     start.await();
                     for (int i = 0; i < accountsPerThread; i++) {
-                        ibans.add(service.openAccount(UUID.randomUUID()).iban());
+                        ibans.add(service.openAccount(newCustomer()).iban());
                     }
                     return null;
                 }));

@@ -1,12 +1,18 @@
 package de.kontower.kontower.account.infrastructure.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.BiConsumer;
 import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -44,7 +50,7 @@ class FlywayPostgresMigrationTest {
                 .query(String.class)
                 .list();
 
-        assertThat(versions).containsExactly("1", "2", "3", "4");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5");
     }
 
     @Test
@@ -73,6 +79,82 @@ class FlywayPostgresMigrationTest {
                 "id uuid", "source_account_id uuid", "source_iban character varying",
                 "target_account_id uuid", "target_iban character varying", "amount numeric",
                 "currency character varying", "executed_at timestamp with time zone", "idempotency_key uuid");
+    }
+
+    // --- V5: every account belongs to an existing customer ---
+
+    @Test
+    void accountWithoutAnExistingCustomerIsRejected() {
+        assertThatThrownBy(() -> insertAccount("account", UUID.randomUUID(), "DE77100200309970000001"))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_account_customer");
+    }
+
+    @Test
+    void customerWithAnAccountCannotBeDeleted() {
+        UUID customerId = insertCustomer("customer", "0000000001");
+        insertAccount("account", customerId, "DE77100200309970000001");
+
+        assertThatThrownBy(() -> jdbc.sql("DELETE FROM customer WHERE id = ?").param(customerId).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("fk_account_customer");
+    }
+
+    @Test
+    void upgradeFromV4KeepsAccountsOfExistingCustomers() {
+        inSchemaAtV4((schema, flyway) -> {
+            UUID customerId = insertCustomer(schema + ".customer", "0000000001");
+            insertAccount(schema + ".account", customerId, "DE77100200309970000001");
+
+            flyway.migrate();
+
+            assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("5");
+            assertThat(customerIdsIn(schema)).containsExactly(customerId);
+        });
+    }
+
+    @Test
+    void upgradeFromV4StopsAtAnAccountWithoutCustomerAndChangesNothing() {
+        inSchemaAtV4((schema, flyway) -> {
+            UUID missingCustomer = UUID.randomUUID();
+            insertAccount(schema + ".account", missingCustomer, "DE77100200309970000001");
+
+            assertThatThrownBy(flyway::migrate)
+                    .isInstanceOf(FlywayException.class)
+                    .hasMessageContaining("fk_account_customer");
+
+            assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
+            assertThat(customerIdsIn(schema)).containsExactly(missingCustomer);
+        });
+    }
+
+    /** Runs the test in its own schema, migrated to V4; the Flyway instance migrates it to the latest version. */
+    private void inSchemaAtV4(BiConsumer<String, Flyway> test) {
+        String schema = "upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            Flyway.configure().dataSource(dataSource).schemas(schema).target("4").load().migrate();
+            test.accept(schema, Flyway.configure().dataSource(dataSource).schemas(schema).load());
+        } finally {
+            jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
+        }
+    }
+
+    private UUID insertCustomer(String table, String customerNumber) {
+        UUID id = UUID.randomUUID();
+        jdbc.sql("INSERT INTO " + table + " (id, customer_number, first_name, last_name, date_of_birth, status, version)"
+                        + " VALUES (?, ?, 'Ada', 'Lovelace', DATE '1990-05-17', 'ACTIVE', 0)")
+                .params(id, customerNumber).update();
+        return id;
+    }
+
+    private void insertAccount(String table, UUID customerId, String iban) {
+        jdbc.sql("INSERT INTO " + table + " (id, customer_id, iban, balance_amount, balance_currency, status, version)"
+                        + " VALUES (gen_random_uuid(), ?, ?, 0, 'EUR', 'ACTIVE', 0)")
+                .params(customerId, iban).update();
+    }
+
+    private List<UUID> customerIdsIn(String schema) {
+        return jdbc.sql("SELECT customer_id FROM " + schema + ".account").query(UUID.class).list();
     }
 
     @Test

@@ -11,10 +11,11 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Use case: open a new EUR account for a customer with a system-generated IBAN.
+ * Use case: open a new EUR account for an active customer with a system-generated IBAN.
  * <p>
- * The whole use case (IBAN allocation, the uniqueness check and the save) runs in one
- * read-write transaction of the {@link TransactionRunner}: if the save fails, nothing is stored.
+ * The whole use case (the customer check, IBAN allocation, the uniqueness check and the save) runs in
+ * one read-write transaction of the {@link TransactionRunner}: if the save fails, nothing is stored.
+ * The customer is checked first, so a rejected request uses no account number.
  */
 public class OpenAccountService {
 
@@ -24,12 +25,14 @@ public class OpenAccountService {
     private static final Currency ACCOUNT_CURRENCY = Currency.getInstance("EUR");
 
     private final AccountRepository accountRepository;
+    private final CustomerDirectory customerDirectory;
     private final IbanGenerator ibanGenerator;
     private final TransactionRunner transactionRunner;
 
-    public OpenAccountService(AccountRepository accountRepository, IbanGenerator ibanGenerator,
-            TransactionRunner transactionRunner) {
+    public OpenAccountService(AccountRepository accountRepository, CustomerDirectory customerDirectory,
+            IbanGenerator ibanGenerator, TransactionRunner transactionRunner) {
         this.accountRepository = Objects.requireNonNull(accountRepository, "accountRepository must not be null");
+        this.customerDirectory = Objects.requireNonNull(customerDirectory, "customerDirectory must not be null");
         this.ibanGenerator = Objects.requireNonNull(ibanGenerator, "ibanGenerator must not be null");
         this.transactionRunner = Objects.requireNonNull(transactionRunner, "transactionRunner must not be null");
     }
@@ -37,14 +40,19 @@ public class OpenAccountService {
     /**
      * Opens a new ACTIVE account with a zero EUR balance.
      *
-     * @throws NullPointerException  if {@code customerId} is null
-     * @throws IllegalStateException if no unassigned IBAN could be obtained
-     *                               within {@value #MAX_IBAN_ATTEMPTS} attempts
+     * @throws NullPointerException         if {@code customerId} is null
+     * @throws CustomerNotEligibleException if the customer does not exist or is not active
+     * @throws IllegalStateException        if no unassigned IBAN could be obtained
+     *                                      within {@value #MAX_IBAN_ATTEMPTS} attempts
      */
     public Account openAccount(UUID customerId) {
         Objects.requireNonNull(customerId, "customerId must not be null");
 
         return transactionRunner.inTransaction(() -> {
+            if (!customerDirectory.isActiveCustomer(customerId)) {
+                throw new CustomerNotEligibleException();
+            }
+
             Account account = new Account(
                     UUID.randomUUID(),
                     customerId,

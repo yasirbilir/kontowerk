@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.application.CustomerDirectory;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
+import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,6 +47,16 @@ class JdbcAccountNumberSequencePostgresTest {
 
     @Autowired
     private TransactionRunner transactionRunner;
+
+    @Autowired
+    private CustomerDirectory customerDirectory;
+
+    @Autowired
+    private CreateCustomerService createCustomerService;
+
+    private UUID newCustomer() {
+        return TestCustomers.newCustomer(createCustomerService);
+    }
 
     @Test
     void postgresProfileUsesTheDatabaseSequence() {
@@ -131,12 +144,12 @@ class JdbcAccountNumberSequencePostgresTest {
         OpenAccountService beforeRestart = openAccountServiceWithFreshSequence();
         Set<String> ibans = new HashSet<>();
         for (int i = 0; i < 4; i++) {
-            ibans.add(beforeRestart.openAccount(UUID.randomUUID()).iban().value());
+            ibans.add(beforeRestart.openAccount(newCustomer()).iban().value());
         }
 
         // "Restart": new sequence and generator instances. The in-memory sequence would start at
         // serial 1 again here; the database sequence continues.
-        Account afterRestart = openAccountServiceWithFreshSequence().openAccount(UUID.randomUUID());
+        Account afterRestart = openAccountServiceWithFreshSequence().openAccount(newCustomer());
 
         assertThat(ibans).hasSize(4);
         assertThat(ibans).doesNotContain(afterRestart.iban().value());
@@ -146,7 +159,7 @@ class JdbcAccountNumberSequencePostgresTest {
     private OpenAccountService openAccountServiceWithFreshSequence() {
         KontoWerkIbanGenerator generator = new KontoWerkIbanGenerator(
                 new JdbcAccountNumberSequence(jdbc), new BankNumberingPolicy("10020030", "001"));
-        return new OpenAccountService(accountRepository, generator, transactionRunner);
+        return new OpenAccountService(accountRepository, customerDirectory, generator, transactionRunner);
     }
 
     private long currentValueOf(String sequence) {

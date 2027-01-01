@@ -27,9 +27,10 @@ class OpenAccountServiceTest {
 
     private final RecordingTransactionRunner transactions = new RecordingTransactionRunner();
     private final FakeAccountRepository repository = new FakeAccountRepository(transactions);
+    private final FakeCustomerDirectory customers = new FakeCustomerDirectory();
 
     private OpenAccountService serviceGenerating(Iban... ibans) {
-        return new OpenAccountService(repository, new StubIbanGenerator(ibans), transactions);
+        return new OpenAccountService(repository, customers, new StubIbanGenerator(ibans), transactions);
     }
 
     // --- successful opening ---
@@ -97,7 +98,7 @@ class OpenAccountServiceTest {
     void ibanRetriesRunInsideTheSameTransaction() {
         repository.assignedIbans.add(IBAN_A);
 
-        new OpenAccountService(repository, new StubIbanGenerator(IBAN_A, IBAN_B), transactions)
+        new OpenAccountService(repository, customers, new StubIbanGenerator(IBAN_A, IBAN_B), transactions)
                 .openAccount(CUSTOMER_ID);
 
         assertThat(transactions.readWriteTransactions).isEqualTo(1);
@@ -112,13 +113,37 @@ class OpenAccountServiceTest {
         assertThat(transactions.readWriteTransactions).isZero();
     }
 
+    // --- customer check ---
+
+    @Test
+    void rejectsACustomerWhoIsNotActiveBeforeAnIbanIsGenerated() {
+        customers.active = false;
+        StubIbanGenerator generator = new StubIbanGenerator(IBAN_A);
+        OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
+
+        assertThatThrownBy(() -> service.openAccount(CUSTOMER_ID))
+                .isInstanceOf(CustomerNotEligibleException.class)
+                .hasMessage("the customer does not exist or is not active");
+
+        assertThat(generator.calls).isZero();
+        assertThat(repository.saved).isEmpty();
+    }
+
+    @Test
+    void checksTheGivenCustomerOnceInsideTheTransaction() {
+        serviceGenerating(IBAN_A).openAccount(CUSTOMER_ID);
+
+        assertThat(customers.checked).containsExactly(CUSTOMER_ID);
+        assertThat(customers.callsOutsideTransaction).isZero();
+    }
+
     // --- duplicate IBANs ---
 
     @Test
     void retriesWhenGeneratedIbanIsAlreadyAssigned() {
         repository.assignedIbans.add(IBAN_A);
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A, IBAN_B);
-        OpenAccountService service = new OpenAccountService(repository, generator, transactions);
+        OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
         Account account = service.openAccount(CUSTOMER_ID);
 
@@ -130,7 +155,7 @@ class OpenAccountServiceTest {
     void failsClearlyAfterMaxAttemptsWhenOnlyAssignedIbansAreGenerated() {
         repository.assignedIbans.add(IBAN_A);
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A);
-        OpenAccountService service = new OpenAccountService(repository, generator, transactions);
+        OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
         assertThatThrownBy(() -> service.openAccount(CUSTOMER_ID))
                 .isInstanceOf(IllegalStateException.class)
@@ -141,7 +166,7 @@ class OpenAccountServiceTest {
 
     @Test
     void rejectsNullIbanFromGenerator() {
-        OpenAccountService service = new OpenAccountService(repository, () -> null, transactions);
+        OpenAccountService service = new OpenAccountService(repository, customers, () -> null, transactions);
 
         assertThatThrownBy(() -> service.openAccount(CUSTOMER_ID))
                 .isInstanceOf(NullPointerException.class)
@@ -154,7 +179,7 @@ class OpenAccountServiceTest {
     @Test
     void rejectsNullCustomerId() {
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A);
-        OpenAccountService service = new OpenAccountService(repository, generator, transactions);
+        OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
         assertThatThrownBy(() -> service.openAccount(null))
                 .isInstanceOf(NullPointerException.class)
@@ -165,18 +190,37 @@ class OpenAccountServiceTest {
 
     @Test
     void rejectsMissingDependencies() {
-        assertThatThrownBy(() -> new OpenAccountService(null, new StubIbanGenerator(IBAN_A), transactions))
+        assertThatThrownBy(() -> new OpenAccountService(null, customers, new StubIbanGenerator(IBAN_A), transactions))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("accountRepository");
-        assertThatThrownBy(() -> new OpenAccountService(repository, null, transactions))
+        assertThatThrownBy(() -> new OpenAccountService(repository, null, new StubIbanGenerator(IBAN_A), transactions))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("customerDirectory");
+        assertThatThrownBy(() -> new OpenAccountService(repository, customers, null, transactions))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("ibanGenerator");
-        assertThatThrownBy(() -> new OpenAccountService(repository, new StubIbanGenerator(IBAN_A), null))
+        assertThatThrownBy(() -> new OpenAccountService(repository, customers, new StubIbanGenerator(IBAN_A), null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("transactionRunner");
     }
 
     // --- test doubles ---
+
+    /** Gives the same answer for every customer and records who was asked for. */
+    private final class FakeCustomerDirectory implements CustomerDirectory {
+        private final List<UUID> checked = new ArrayList<>();
+        private boolean active = true;
+        private int callsOutsideTransaction;
+
+        @Override
+        public boolean isActiveCustomer(UUID customerId) {
+            if (!transactions.isActive()) {
+                callsOutsideTransaction++;
+            }
+            checked.add(customerId);
+            return active;
+        }
+    }
 
     /** Returns the given IBANs in order; keeps returning the last one when exhausted. */
     private static final class StubIbanGenerator implements IbanGenerator {

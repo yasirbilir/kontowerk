@@ -8,9 +8,11 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.SpringTransactionRunner;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -46,6 +48,9 @@ class SpringTransactionRunnerPostgresTest {
 
     @Autowired
     private SpringDataAccountRepository springDataRepository;
+
+    @Autowired
+    private CreateCustomerService createCustomerService;
 
     @Test
     void postgresProfileUsesSpringManagedTransactions() {
@@ -238,8 +243,8 @@ class SpringTransactionRunnerPostgresTest {
         return accountRepository.findById(id).orElseThrow().balance().amount();
     }
 
-    private static Account newAccount(String balance) {
-        return new Account(UUID.randomUUID(), UUID.randomUUID(), uniqueIban(),
+    private Account newAccount(String balance) {
+        return new Account(UUID.randomUUID(), TestCustomers.newCustomer(createCustomerService), uniqueIban(),
                 Money.of(new BigDecimal(balance), EUR), AccountStatus.ACTIVE);
     }
 

@@ -36,7 +36,7 @@ and frameworks.
 ## Features
 
 - **Create and get a customer:** `POST /customers` registers an individual with a system-generated 10-digit customer number; `GET /customers/{customerId}` returns it.
-- **Open an account:** `POST /accounts` creates an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
+- **Open an account:** `POST /accounts` creates, for an existing `ACTIVE` customer, an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
 - **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
 - **Transfer money:** `POST /accounts/{accountId}/transfers` moves money to another KontoWerk account, found by its IBAN. Both balances and the transfer record are stored together or not at all, and an idempotency key makes repeated requests safe.
@@ -59,13 +59,14 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, TransferRepository,<br/>IbanGenerator"]
+        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, TransferRepository,<br/>IbanGenerator, CustomerDirectory"]
         domain["domain<br/>Account, Transfer, Money, Iban, AccountStatus"]
-        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>KontoWerkIbanGenerator, AccountConfiguration"]
+        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>KontoWerkIbanGenerator, CustomerModuleDirectory,<br/>AccountConfiguration"]
     end
 
     customer["customer module<br/>same four layers<br/>Customer, CustomerNumber, CustomerStatus"]
     client --> customer
+    infra -- "CustomerModuleDirectory" --> customer
 
     shared["shared<br/>TransactionRunner with its implementations,<br/>ConcurrencyConflictException, GlobalExceptionHandler"]
 
@@ -95,6 +96,7 @@ src/main/java/de/kontower/kontower
 │   ├── domain                  Account, AccountStatus, Transfer, Money, Iban
 │   └── infrastructure
 │       ├── config              Spring bean wiring
+│       ├── customer            adapter to the customer module
 │       ├── iban                account numbering and IBAN calculation
 │       └── persistence         in-memory and PostgreSQL adapters
 ├── customer
@@ -118,6 +120,12 @@ src/main/resources
 Transfers are part of the `account` module, because a transfer changes two accounts in one
 transaction. The `customer` module knows neither accounts nor users; they refer to a customer, never
 the other way round.
+
+The `account` module asks for customers through its own port, `CustomerDirectory`, which only answers
+whether a customer is active. The adapter `CustomerModuleDirectory` calls the use case
+`GetCustomerService` of the `customer` module, never its repository or table. So only the
+infrastructure layer of `account` depends on the other module, and the check is the same in both
+profiles.
 
 ## Domain model
 
@@ -145,6 +153,9 @@ stateDiagram-v2
 - Names are stored without surrounding whitespace, at most 100 characters. The date of birth must be between `1900-01-01` and today (Europe/Berlin).
 - A customer is `ACTIVE` or `BLOCKED`. A new customer is `ACTIVE`; there is no endpoint to change the status yet.
 - A customer can exist without accounts and without a login.
+- Every account belongs to exactly one customer. Only an existing `ACTIVE` customer can open an account. This is checked before an IBAN is generated, so a rejected request uses no account number.
+- In PostgreSQL, the foreign key `fk_account_customer` also guarantees that the customer exists.
+- Blocking a customer does not change existing accounts; they have their own status.
 
 ### Account numbers and IBANs
 
@@ -306,15 +317,16 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | `404 Not Found` | the account or customer in the path does not exist |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
-| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
+| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the `customerId` for a new account belongs to no customer or to a `BLOCKED` one, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
 
 An unknown, inactive or otherwise unusable target account always gives the same `422` answer, so the
-response does not reveal the state of someone else's account.
+response does not reveal the state of someone else's account. An unknown and a `BLOCKED` customer also
+get the same answer. It is `422` and not `404`, because `404` is about the resource in the path.
 
 ### Known limitations
 
 - **No authentication or authorization:** every client can read every customer's personal data and every account, and transfer money from it. Do not store real personal data; see the [roadmap](#roadmap).
-- **Accounts are not linked to customers yet:** `POST /accounts` accepts any UUID as `customerId` and does not check that the customer exists or is `ACTIVE`.
+- **Blocking while an account is opened:** no endpoint can block a customer yet. Once there is one, a customer who is blocked at the same moment could still get the account, because the check does not lock the customer.
 - **No idempotency for deposits:** unlike transfers, deposits have no idempotency key. A repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
   - `404` and `422`: the deposit was rejected and nothing was stored.
   - `409`: an optimistic-locking conflict; nothing was stored. The request can be sent again, which reads the account again and recalculates the balance.
@@ -359,6 +371,10 @@ Docker must be running; otherwise the PostgreSQL integration tests fail.
 |---|---|---|
 | default | nothing | In memory. DataSource, JPA and Flyway are not started. Data is lost on restart. |
 | `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); customers, accounts and transfers are stored by the JPA adapters; customer and account numbers come from the PostgreSQL sequences `customer_number_seq` and `account_number_serial_seq`. Each use case runs in one database transaction. |
+
+> **Upgrading a database:** migration `V5` adds the foreign key from accounts to customers. It fails on
+> purpose, and changes nothing, if the database contains accounts whose customer does not exist.
+> Correct these rows first, or start with an empty database if it only contains test data.
 
 The `postgres` profile reads its connection settings from environment variables. No
 credentials are stored in the repository.
@@ -418,7 +434,7 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [ ] PostgreSQL as the default profile
 - [ ] Withdrawals
 - [x] Customer module: create and get individual customers
-- [ ] Link accounts to existing customers
+- [x] Link accounts to existing customers
 - [ ] Idempotent deposits and a complete account transaction history (ledger)
 - [ ] Authentication and authorization
 

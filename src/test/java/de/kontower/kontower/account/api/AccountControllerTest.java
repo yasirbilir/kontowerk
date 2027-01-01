@@ -8,12 +8,17 @@ import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.domain.Account;
+import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.customer.application.CustomerRepository;
+import de.kontower.kontower.customer.domain.Customer;
+import de.kontower.kontower.support.customer.TestCustomers;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -46,6 +51,17 @@ class AccountControllerTest {
     @Autowired
     private AccountRepository accountRepository;
 
+    @Autowired
+    private CreateCustomerService createCustomerService;
+
+    /** Only to block a customer, which no endpoint can do yet. */
+    @Autowired
+    private CustomerRepository customerRepository;
+
+    private UUID newCustomer() {
+        return TestCustomers.newCustomer(createCustomerService);
+    }
+
     private ResultActions postAccounts(String json) throws Exception {
         return mockMvc.perform(post("/accounts").contentType(MediaType.APPLICATION_JSON).content(json));
     }
@@ -58,7 +74,7 @@ class AccountControllerTest {
 
     @Test
     void validRequestReturnsCreatedAccount() throws Exception {
-        UUID customerId = UUID.randomUUID();
+        UUID customerId = newCustomer();
 
         postAccounts(body(customerId))
                 .andExpect(status().isCreated())
@@ -72,7 +88,7 @@ class AccountControllerTest {
 
     @Test
     void responseContainsExactlyTheDocumentedFields() throws Exception {
-        postAccounts(body(UUID.randomUUID()))
+        postAccounts(body(newCustomer()))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.*", hasSize(6)))
                 .andExpect(jsonPath("$.accountId").exists())
@@ -85,14 +101,14 @@ class AccountControllerTest {
 
     @Test
     void balanceIsSerializedAsZeroWithTwoDecimals() throws Exception {
-        postAccounts(body(UUID.randomUUID()))
+        postAccounts(body(newCustomer()))
                 .andExpect(status().isCreated())
                 .andExpect(content().string(containsString("\"balance\":0.00")));
     }
 
     @Test
     void twoRequestsCreateDifferentAccountNumbersAndIbans() throws Exception {
-        UUID customerId = UUID.randomUUID();
+        UUID customerId = newCustomer();
 
         String first = postAccounts(body(customerId)).andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
@@ -111,7 +127,7 @@ class AccountControllerTest {
 
     @Test
     void locationHeaderPointsToTheCreatedAccount() throws Exception {
-        MockHttpServletResponse created = postAccounts(body(UUID.randomUUID()))
+        MockHttpServletResponse created = postAccounts(body(newCustomer()))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse();
         String createdJson = created.getContentAsString();
@@ -170,7 +186,7 @@ class AccountControllerTest {
 
     @Test
     void getExistingAccountReturnsOkWithAccountJson() throws Exception {
-        UUID customerId = UUID.randomUUID();
+        UUID customerId = newCustomer();
         String created = postAccounts(body(customerId)).andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         String accountId = JsonPath.read(created, "$.accountId");
@@ -190,7 +206,7 @@ class AccountControllerTest {
 
     @Test
     void getReturnsSameRepresentationAsPost() throws Exception {
-        String created = postAccounts(body(UUID.randomUUID())).andExpect(status().isCreated())
+        String created = postAccounts(body(newCustomer())).andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         String accountId = JsonPath.read(created, "$.accountId");
 
@@ -233,10 +249,56 @@ class AccountControllerTest {
                 .andExpect(content().string(not(containsString("Exception"))));
     }
 
+    // --- customer rules ---
+
+    @Test
+    void unknownAndBlockedCustomersGetTheSame422() throws Exception {
+        String unknown = expectCustomerRejected(UUID.randomUUID());
+        String blocked = expectCustomerRejected(
+                TestCustomers.newBlockedCustomer(createCustomerService, customerRepository));
+
+        assertThat(blocked).isEqualTo(unknown);
+    }
+
+    @Test
+    void unblockedCustomerCanOpenAnAccount() throws Exception {
+        UUID customerId = TestCustomers.newBlockedCustomer(createCustomerService, customerRepository);
+        Customer customer = customerRepository.findById(customerId).orElseThrow();
+        customer.unblock();
+        customerRepository.save(customer);
+
+        postAccounts(body(customerId)).andExpect(status().isCreated());
+    }
+
+    @Test
+    void rejectedRequestUsesNoAccountNumber() throws Exception {
+        long before = serialOf(openAccount());
+
+        expectCustomerRejected(UUID.randomUUID());
+
+        assertThat(serialOf(openAccount())).isEqualTo(before + 1);
+    }
+
+    private String expectCustomerRejected(UUID customerId) throws Exception {
+        return postAccounts(body(customerId))
+                .andExpect(status().is(422))
+                .andExpect(header().doesNotExist("Location"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.detail").value("the customer does not exist or is not active"))
+                .andExpect(content().string(not(containsString(customerId.toString()))))
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    private long serialOf(String accountId) {
+        Account account = accountRepository.findById(UUID.fromString(accountId)).orElseThrow();
+        return Long.parseLong(account.iban().value().substring(15));
+    }
+
     // --- POST /accounts/{accountId}/deposits ---
 
     private String openAccount() throws Exception {
-        String created = postAccounts(body(UUID.randomUUID())).andExpect(status().isCreated())
+        String created = postAccounts(body(newCustomer())).andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(created, "$.accountId");
     }

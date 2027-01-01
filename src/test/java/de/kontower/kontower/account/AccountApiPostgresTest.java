@@ -1,6 +1,7 @@
 package de.kontower.kontower.account;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -15,7 +16,11 @@ import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
 import de.kontower.kontower.account.infrastructure.persistence.JpaTransferRepositoryAdapter;
+import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.customer.application.CustomerRepository;
+import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.InMemoryStore;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -28,6 +33,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationState;
@@ -58,6 +64,22 @@ class AccountApiPostgresTest {
     @Autowired
     private JdbcClient jdbc;
 
+    @Autowired
+    private CreateCustomerService createCustomerService;
+
+    @Autowired
+    private CustomerRepository customerRepository;
+
+    @Autowired
+    private OpenAccountService openAccountService;
+
+    @Autowired
+    private TransactionRunner transactionRunner;
+
+    private UUID newCustomer() {
+        return TestCustomers.newCustomer(createCustomerService);
+    }
+
     @Test
     void usesTheJpaAdapterAsTheOnlyAccountRepository() {
         Map<String, AccountRepository> repositories = context.getBeansOfType(AccountRepository.class);
@@ -80,13 +102,13 @@ class AccountApiPostgresTest {
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
-        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3", "4");
+        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3", "4", "5");
         assertThat(Arrays.stream(applied).map(MigrationInfo::getState)).containsOnly(MigrationState.SUCCESS);
     }
 
     @Test
     void accountOpenedViaPostIsStoredInPostgresAndReadableViaGet() throws Exception {
-        UUID customerId = UUID.randomUUID();
+        UUID customerId = newCustomer();
 
         String created = mockMvc.perform(post("/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -119,6 +141,58 @@ class AccountApiPostgresTest {
         assertThat(row.get("balance_currency")).isEqualTo("EUR");
         assertThat(row.get("status")).isEqualTo("ACTIVE");
         assertThat(row.get("version")).isEqualTo(0L);
+    }
+
+    // --- only active customers can open an account ---
+
+    @Test
+    void unknownCustomerIsRejectedAndNothingIsStored() throws Exception {
+        assertAccountOpeningRejected(UUID.randomUUID());
+    }
+
+    @Test
+    void blockedCustomerIsRejectedAndNothingIsStored() throws Exception {
+        assertAccountOpeningRejected(TestCustomers.newBlockedCustomer(createCustomerService, customerRepository));
+    }
+
+    private void assertAccountOpeningRejected(UUID customerId) throws Exception {
+        long lastSerial = lastAccountSerial();
+
+        mockMvc.perform(post("/accounts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"customerId\":\"" + customerId + "\"}"))
+                .andExpect(status().is(422))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("the customer does not exist or is not active"));
+
+        assertThat(accountsOf(customerId)).isZero();
+        assertThat(lastAccountSerial()).as("no account number is used").isEqualTo(lastSerial);
+    }
+
+    /** The customer is not committed yet when the account is opened, so both must share a transaction. */
+    @Test
+    void customerAndAccountAreStoredOrRolledBackTogether() {
+        UUID stored = transactionRunner.inTransaction(
+                () -> openAccountService.openAccount(newCustomer()).customerId());
+        assertThat(accountsOf(stored)).isEqualTo(1);
+
+        AtomicReference<UUID> rolledBack = new AtomicReference<>();
+        assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
+            rolledBack.set(openAccountService.openAccount(newCustomer()).customerId());
+            throw new IllegalStateException("later step failed");
+        })).hasMessage("later step failed");
+
+        assertThat(accountsOf(rolledBack.get())).isZero();
+        assertThat(customerRepository.findById(rolledBack.get())).isEmpty();
+    }
+
+    private int accountsOf(UUID customerId) {
+        return jdbc.sql("SELECT count(*) FROM account WHERE customer_id = ?").param(customerId)
+                .query(Integer.class).single();
+    }
+
+    private long lastAccountSerial() {
+        return jdbc.sql("SELECT last_value FROM account_number_serial_seq").query(Long.class).single();
     }
 
     @Test
@@ -227,7 +301,7 @@ class AccountApiPostgresTest {
     private String openAccount() throws Exception {
         String created = mockMvc.perform(post("/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"customerId\":\"" + UUID.randomUUID() + "\"}"))
+                        .content("{\"customerId\":\"" + newCustomer() + "\"}"))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(created, "$.accountId");

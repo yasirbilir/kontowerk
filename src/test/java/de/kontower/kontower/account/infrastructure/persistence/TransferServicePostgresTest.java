@@ -14,8 +14,10 @@ import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.InsufficientFundsException;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -58,6 +60,9 @@ class TransferServicePostgresTest {
     private OpenAccountService openAccountService;
 
     @Autowired
+    private CreateCustomerService createCustomerService;
+
+    @Autowired
     private DepositService depositService;
 
     @Autowired
@@ -86,7 +91,7 @@ class TransferServicePostgresTest {
     }
 
     private Account openAccountWith100() {
-        Account account = openAccountService.openAccount(UUID.randomUUID());
+        Account account = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
         return depositService.deposit(account.id(), eur("100.00"));
     }
 

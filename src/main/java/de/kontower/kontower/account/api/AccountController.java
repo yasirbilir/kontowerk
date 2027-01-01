@@ -6,6 +6,7 @@ import de.kontower.kontower.account.api.request.TransferRequest;
 import de.kontower.kontower.account.api.response.AccountResponse;
 import de.kontower.kontower.account.api.response.TransferResponse;
 import de.kontower.kontower.account.application.AccountNotFoundException;
+import de.kontower.kontower.account.application.CustomerNotEligibleException;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
@@ -124,11 +125,13 @@ public class AccountController {
 
     /**
      * Maps a valid request that a business rule rejects to a 422 problem detail. The messages of
-     * these exceptions are written for clients and contain no balance and nothing about the target.
+     * these exceptions are written for clients and contain no balance and nothing about the target or
+     * the customer.
      */
     @ExceptionHandler({AccountNotActiveException.class, CurrencyMismatchException.class,
             InsufficientFundsException.class, SameAccountTransferException.class,
-            TargetAccountUnavailableException.class, IdempotencyKeyReusedException.class})
+            TargetAccountUnavailableException.class, IdempotencyKeyReusedException.class,
+            CustomerNotEligibleException.class})
     ProblemDetail handleRejectedByRule(RuntimeException exception) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, exception.getMessage());
     }

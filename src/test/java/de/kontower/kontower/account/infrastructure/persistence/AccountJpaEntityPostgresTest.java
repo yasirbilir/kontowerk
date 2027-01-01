@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.domain.AccountStatus;
+import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -35,10 +37,17 @@ class AccountJpaEntityPostgresTest {
     @Autowired
     private JdbcClient jdbc;
 
+    @Autowired
+    private CreateCustomerService createCustomerService;
+
+    private UUID newCustomer() {
+        return TestCustomers.newCustomer(createCustomerService);
+    }
+
     @Test
     void persistsAndReloadsAllColumns() {
         UUID id = UUID.randomUUID();
-        UUID customerId = UUID.randomUUID();
+        UUID customerId = newCustomer();
 
         inTransaction(em -> {
             em.persist(new AccountJpaEntity(id, customerId, "DE34100200309990000001",
@@ -62,7 +71,7 @@ class AccountJpaEntityPostgresTest {
     void storesStatusByName() {
         UUID id = UUID.randomUUID();
         inTransaction(em -> {
-            em.persist(new AccountJpaEntity(id, UUID.randomUUID(), "DE07100200309990000002",
+            em.persist(new AccountJpaEntity(id, newCustomer(), "DE07100200309990000002",
                     BigDecimal.ZERO.setScale(2), "EUR", AccountStatus.FROZEN));
             return null;
         });
@@ -77,7 +86,7 @@ class AccountJpaEntityPostgresTest {
     void incrementsVersionOnUpdateAndRejectsStaleWrites() {
         UUID id = UUID.randomUUID();
         inTransaction(em -> {
-            em.persist(new AccountJpaEntity(id, UUID.randomUUID(), "DE89370400440532013000",
+            em.persist(new AccountJpaEntity(id, newCustomer(), "DE89370400440532013000",
                     new BigDecimal("100.00"), "EUR", AccountStatus.ACTIVE));
             return null;
         });
