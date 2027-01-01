@@ -40,6 +40,16 @@ class RegisterCustomerUserServiceTest {
         }
 
         @Override
+        public boolean saveFirstEmployee(User employee) {
+            throw new AssertionError("not needed");
+        }
+
+        @Override
+        public Optional<User> findById(UUID id) {
+            throw new AssertionError("not needed");
+        }
+
+        @Override
         public Optional<User> findByEmail(Email email) {
             steps.add("find " + email.value());
             return emailUsed
@@ -68,9 +78,17 @@ class RegisterCustomerUserServiceTest {
         return CUSTOMER_ID;
     };
 
-    private final PasswordHasher hasher = password -> {
-        steps.add("hash");
-        return new PasswordHash("{test}" + password.value().hashCode());
+    private final PasswordHasher hasher = new PasswordHasher() {
+        @Override
+        public PasswordHash hash(RawPassword password) {
+            steps.add("hash");
+            return new PasswordHash("{test}" + password.value().hashCode());
+        }
+
+        @Override
+        public boolean matches(String password, PasswordHash hash) {
+            throw new AssertionError("a registration checks no password");
+        }
     };
 
     private User register() {

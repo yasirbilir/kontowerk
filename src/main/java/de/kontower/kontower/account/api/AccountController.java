@@ -22,6 +22,7 @@ import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.SameAccountTransferException;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.Caller;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -31,6 +32,8 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -66,32 +69,41 @@ public class AccountController {
     }
 
     @PostMapping
-    public ResponseEntity<AccountResponse> openAccount(@Valid @RequestBody OpenAccountRequest request) {
-        Account account = openAccountService.openAccount(request.customerId());
+    public ResponseEntity<AccountResponse> openAccount(@AuthenticationPrincipal Caller caller,
+            @Valid @RequestBody OpenAccountRequest request) {
+        Account account = openAccountService.openAccount(caller, request.customerId());
         return ResponseEntity.created(URI.create("/accounts/" + account.id()))
                 .body(AccountResponse.from(account));
     }
 
     @GetMapping("/{accountId}")
-    public ResponseEntity<AccountResponse> getAccount(@PathVariable UUID accountId) {
-        Account account = getAccountService.getAccount(accountId);
+    public ResponseEntity<AccountResponse> getAccount(
+            @AuthenticationPrincipal Caller caller, @PathVariable UUID accountId) {
+        Account account = getAccountService.getAccount(caller, accountId);
         return ResponseEntity.ok(AccountResponse.from(account));
     }
 
+    /** Only at the counter: a customer who could do this would create money for themselves. */
     @PostMapping("/{accountId}/deposits")
+    @PreAuthorize("hasRole('EMPLOYEE')")
     public ResponseEntity<AccountResponse> deposit(
             @PathVariable UUID accountId, @Valid @RequestBody DepositRequest request) {
         Account account = depositService.deposit(accountId, Money.of(request.amount(), request.currency()));
         return ResponseEntity.ok(AccountResponse.from(account));
     }
 
-    /** A repeated request with the same key gets the same answer; the money moves only once. */
+    /**
+     * A repeated request with the same key gets the same answer; the money moves only once. Employees
+     * cannot transfer, because only the owner gives orders for an account.
+     */
     @PostMapping("/{accountId}/transfers")
+    @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<TransferResponse> transfer(
+            @AuthenticationPrincipal Caller caller,
             @PathVariable UUID accountId,
             @RequestHeader("Idempotency-Key") UUID idempotencyKey,
             @Valid @RequestBody TransferRequest request) {
-        Transfer transfer = transferService.transfer(accountId, parseTargetIban(request.targetIban()),
+        Transfer transfer = transferService.transfer(caller, accountId, parseTargetIban(request.targetIban()),
                 Money.of(request.amount(), request.currency()), idempotencyKey);
         return ResponseEntity.status(HttpStatus.CREATED).body(TransferResponse.from(transfer, accountId));
     }
@@ -99,10 +111,11 @@ public class AccountController {
     /** The upper limit of {@code page} keeps the row offset within the range of an {@code int}. */
     @GetMapping("/{accountId}/transfers")
     public List<TransferResponse> getTransferHistory(
+            @AuthenticationPrincipal Caller caller,
             @PathVariable UUID accountId,
             @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
-        return getTransferHistoryService.getHistory(accountId, page, size).stream()
+        return getTransferHistoryService.getHistory(caller, accountId, page, size).stream()
                 .map(transfer -> TransferResponse.from(transfer, accountId))
                 .toList();
     }

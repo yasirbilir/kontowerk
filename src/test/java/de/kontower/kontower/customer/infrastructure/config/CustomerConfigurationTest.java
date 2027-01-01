@@ -12,6 +12,7 @@ import de.kontower.kontower.customer.application.CustomerRepository;
 import de.kontower.kontower.customer.domain.Customer;
 import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerNumberGenerator;
 import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerRepository;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.InMemoryStore;
 import java.time.LocalDate;
@@ -76,7 +77,7 @@ class CustomerConfigurationTest {
 
         assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
             customer.set(createCustomerService.createCustomer("Ada", "Lovelace", BORN));
-            account.set(openAccountService.openAccount(customer.get().id()));
+            account.set(openAccountService.openAccount(Caller.employee(), customer.get().id()));
             throw new IllegalStateException("later step failed");
         })).hasMessage("later step failed");
 

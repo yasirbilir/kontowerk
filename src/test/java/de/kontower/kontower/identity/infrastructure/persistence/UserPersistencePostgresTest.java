@@ -9,6 +9,8 @@ import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -59,6 +61,35 @@ class UserPersistencePostgresTest extends UserRepositoryContract {
             repository.save(read);
             return null;
         })).isInstanceOf(ConcurrencyConflictException.class);
+    }
+
+    /**
+     * The overlap of two starting applications that no start can be timed for. All employees are hidden in
+     * the first transaction, which is rolled back at the end.
+     */
+    @Test
+    void secondFirstEmployeeWaitsUntilTheFirstTransactionEnds() {
+        AtomicReference<CompletableFuture<Boolean>> second = new AtomicReference<>();
+        repository.save(newEmployee());
+
+        assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
+            jdbc.sql("DELETE FROM app_user WHERE role = 'EMPLOYEE'").update();
+            assertThat(repository.saveFirstEmployee(newEmployee())).isTrue();
+            second.set(CompletableFuture.supplyAsync(() ->
+                    transactionRunner.inTransaction(() -> repository.saveFirstEmployee(newEmployee()))));
+            waitUntilSomebodyWaitsForAnAdvisoryLock();
+            throw new IllegalStateException("roll back");
+        })).hasMessage("roll back");
+
+        assertThat(second.get().orTimeout(20, TimeUnit.SECONDS).join()).isFalse();
+    }
+
+    private void waitUntilSomebodyWaitsForAnAdvisoryLock() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (jdbc.sql("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                .query(Long.class).single() == 0) {
+            assertThat(System.nanoTime()).as("nobody waits for the lock").isLessThan(deadline);
+        }
     }
 
     @Test

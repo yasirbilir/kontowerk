@@ -1,6 +1,7 @@
 package de.kontower.kontower.account.application;
 
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import java.util.List;
 import java.util.Objects;
@@ -26,15 +27,16 @@ public class GetTransferHistoryService {
     /**
      * Returns one page, newest first; see {@link TransferRepository#findByAccountId}.
      *
-     * @throws NullPointerException     if {@code accountId} is null
-     * @throws AccountNotFoundException if no account with this id exists
+     * @throws NullPointerException     if {@code caller} or {@code accountId} is null
+     * @throws AccountNotFoundException if no account with this id exists, or the caller may not see it
      */
-    public List<Transfer> getHistory(UUID accountId, int page, int size) {
+    public List<Transfer> getHistory(Caller caller, UUID accountId, int page, int size) {
+        Objects.requireNonNull(caller, "caller must not be null");
         Objects.requireNonNull(accountId, "accountId must not be null");
         return transactionRunner.inReadOnlyTransaction(() -> {
-            if (accountRepository.findById(accountId).isEmpty()) {
-                throw new AccountNotFoundException(accountId);
-            }
+            accountRepository.findById(accountId)
+                    .filter(account -> caller.mayAccess(account.customerId()))
+                    .orElseThrow(() -> new AccountNotFoundException(accountId));
             return transferRepository.findByAccountId(accountId, page, size);
         });
     }

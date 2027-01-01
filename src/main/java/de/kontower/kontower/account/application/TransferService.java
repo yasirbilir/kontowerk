@@ -5,6 +5,7 @@ import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import java.time.Clock;
@@ -50,16 +51,22 @@ public class TransferService {
     /**
      * Transfers {@code amount} and returns the stored transfer, or the earlier transfer if this is
      * a repeated request. The transfer rules are enforced by {@link Account#transferTo}.
+     * <p>
+     * Only the owner of the source account can transfer from it, not even an employee: a transfer is
+     * an order of the customer.
      *
      * @throws NullPointerException              if an argument is null
-     * @throws AccountNotFoundException          if the source account does not exist
+     * @throws AccountNotFoundException          if the source account does not exist or does not belong to
+     *                                           the caller; the two cannot be told apart
      * @throws TargetAccountUnavailableException if no account has {@code targetIban}, or that
      *                                           account cannot receive the transfer
      * @throws IdempotencyKeyReusedException     if the key was already used for another transfer
      * @throws ConcurrencyConflictException      if an account was changed concurrently; the same
      *                                           request can be sent again with the same key
      */
-    public Transfer transfer(UUID sourceAccountId, Iban targetIban, Money amount, UUID idempotencyKey) {
+    public Transfer transfer(Caller caller, UUID sourceAccountId, Iban targetIban, Money amount,
+            UUID idempotencyKey) {
+        Objects.requireNonNull(caller, "caller must not be null");
         Objects.requireNonNull(sourceAccountId, "sourceAccountId must not be null");
         Objects.requireNonNull(targetIban, "targetIban must not be null");
         Objects.requireNonNull(amount, "amount must not be null");
@@ -67,26 +74,30 @@ public class TransferService {
 
         try {
             return transactionRunner.inTransaction(
-                    () -> findOrMakeTransfer(sourceAccountId, targetIban, amount, idempotencyKey));
+                    () -> findOrMakeTransfer(caller, sourceAccountId, targetIban, amount, idempotencyKey));
         } catch (ConcurrencyConflictException conflict) {
             // The same request may have won. Its transfer is only visible in a new transaction.
+            // The caller is the owner: a conflict appears when an account is saved, after that check.
             return transactionRunner.inReadOnlyTransaction(
                             () -> findEarlierTransfer(sourceAccountId, targetIban, amount, idempotencyKey))
                     .orElseThrow(() -> conflict);
         }
     }
 
-    private Transfer findOrMakeTransfer(UUID sourceAccountId, Iban targetIban, Money amount, UUID idempotencyKey) {
+    private Transfer findOrMakeTransfer(Caller caller, UUID sourceAccountId, Iban targetIban, Money amount,
+            UUID idempotencyKey) {
         // The account must be read before the key is looked up. If the same request commits after the
         // lookup, this account is stale and saving it fails. The other way round, the new balance
         // could be read and reported as insufficient although the transfer was made.
-        Optional<Account> foundSource = accountRepository.findById(sourceAccountId);
+        // The owner is checked before the key, which would otherwise reveal transfers of somebody else.
+        Account source = accountRepository.findById(sourceAccountId)
+                .filter(account -> caller.isCustomer(account.customerId()))
+                .orElseThrow(() -> new AccountNotFoundException(sourceAccountId));
         Optional<Transfer> earlier = findEarlierTransfer(sourceAccountId, targetIban, amount, idempotencyKey);
         if (earlier.isPresent()) {
             return earlier.get();
         }
 
-        Account source = foundSource.orElseThrow(() -> new AccountNotFoundException(sourceAccountId));
         // Before the target is looked up, so that the answer does not reveal whether it exists.
         source.requireCanTransfer(amount);
         Account target = accountRepository.findByIban(targetIban).orElseThrow(TargetAccountUnavailableException::new);

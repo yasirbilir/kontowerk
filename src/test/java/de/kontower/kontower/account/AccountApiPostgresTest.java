@@ -18,9 +18,13 @@ import de.kontower.kontower.account.infrastructure.persistence.JpaAccountReposit
 import de.kontower.kontower.account.infrastructure.persistence.JpaTransferRepositoryAdapter;
 import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.customer.application.CustomerRepository;
+import de.kontower.kontower.identity.application.TokenIssuer;
+import de.kontower.kontower.identity.application.UserRepository;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.InMemoryStore;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestLogins;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -44,6 +48,8 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 /**
  * The whole account module in the {@code postgres} profile: Spring wiring, Flyway and the
@@ -75,6 +81,18 @@ class AccountApiPostgresTest {
 
     @Autowired
     private TransactionRunner transactionRunner;
+
+    private TestLogins logins;
+
+    @Autowired
+    void createLogins(UserRepository users, TokenIssuer tokenIssuer) {
+        logins = new TestLogins(users, tokenIssuer);
+    }
+
+    /** As an employee, who may do everything except for transfers. */
+    private ResultActions perform(MockHttpServletRequestBuilder request) throws Exception {
+        return mockMvc.perform(request.with(logins.employee()));
+    }
 
     private UUID newCustomer() {
         return TestCustomers.newCustomer(createCustomerService);
@@ -110,7 +128,7 @@ class AccountApiPostgresTest {
     void accountOpenedViaPostIsStoredInPostgresAndReadableViaGet() throws Exception {
         UUID customerId = newCustomer();
 
-        String created = mockMvc.perform(post("/accounts")
+        String created = perform(post("/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"customerId\":\"" + customerId + "\"}"))
                 .andExpect(status().isCreated())
@@ -120,7 +138,7 @@ class AccountApiPostgresTest {
         String accountId = JsonPath.read(created, "$.accountId");
         String iban = JsonPath.read(created, "$.iban");
 
-        mockMvc.perform(get("/accounts/{id}", accountId))
+        perform(get("/accounts/{id}", accountId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accountId").value(accountId))
                 .andExpect(jsonPath("$.customerId").value(customerId.toString()))
@@ -158,7 +176,7 @@ class AccountApiPostgresTest {
     private void assertAccountOpeningRejected(UUID customerId) throws Exception {
         long lastSerial = lastAccountSerial();
 
-        mockMvc.perform(post("/accounts")
+        perform(post("/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"customerId\":\"" + customerId + "\"}"))
                 .andExpect(status().is(422))
@@ -173,12 +191,12 @@ class AccountApiPostgresTest {
     @Test
     void customerAndAccountAreStoredOrRolledBackTogether() {
         UUID stored = transactionRunner.inTransaction(
-                () -> openAccountService.openAccount(newCustomer()).customerId());
+                () -> openAccountService.openAccount(Caller.employee(), newCustomer()).customerId());
         assertThat(accountsOf(stored)).isEqualTo(1);
 
         AtomicReference<UUID> rolledBack = new AtomicReference<>();
         assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
-            rolledBack.set(openAccountService.openAccount(newCustomer()).customerId());
+            rolledBack.set(openAccountService.openAccount(Caller.employee(), newCustomer()).customerId());
             throw new IllegalStateException("later step failed");
         })).hasMessage("later step failed");
 
@@ -208,7 +226,7 @@ class AccountApiPostgresTest {
         assertThat((BigDecimal) row.get("balance_amount")).isEqualByComparingTo("25.50");
         assertThat(row.get("balance_currency")).isEqualTo("EUR");
         assertThat(row.get("version")).isEqualTo(1L);
-        mockMvc.perform(get("/accounts/{id}", accountId))
+        perform(get("/accounts/{id}", accountId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.balance").value(25.50));
     }
@@ -238,10 +256,10 @@ class AccountApiPostgresTest {
         assertThat((BigDecimal) rowOf(targetId).get("balance_amount")).isEqualByComparingTo("25.50");
         assertThat(rowOf(targetId).get("version")).isEqualTo(1L);
         // identical, including the time, although it was read from the database again
-        mockMvc.perform(get("/accounts/{id}/transfers", sourceId))
+        perform(get("/accounts/{id}/transfers", sourceId))
                 .andExpect(status().isOk())
                 .andExpect(content().string("[" + created + "]"));
-        mockMvc.perform(get("/accounts/{id}/transfers", targetId))
+        perform(get("/accounts/{id}/transfers", targetId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].direction").value("INCOMING"))
                 .andExpect(jsonPath("$[0].counterpartyIban").value(ibanOf(sourceId)));
@@ -258,7 +276,7 @@ class AccountApiPostgresTest {
 
         assertThat(rowOf(sourceId)).isEqualTo(sourceBefore);
         assertThat(rowOf(targetId)).isEqualTo(targetBefore);
-        mockMvc.perform(get("/accounts/{id}/transfers", sourceId)).andExpect(content().string("[]"));
+        perform(get("/accounts/{id}/transfers", sourceId)).andExpect(content().string("[]"));
     }
 
     @Test
@@ -287,10 +305,15 @@ class AccountApiPostgresTest {
     }
 
     private ResultActions postTransfer(String sourceId, String targetIban, String amount, UUID key) throws Exception {
-        return mockMvc.perform(post("/accounts/{id}/transfers", sourceId)
+        return mockMvc.perform(post("/accounts/{id}/transfers", sourceId).with(ownerOf(sourceId))
                 .header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"targetIban\":\"" + targetIban + "\",\"amount\":" + amount + ",\"currency\":\"EUR\"}"));
+    }
+
+    private RequestPostProcessor ownerOf(String accountId) {
+        return logins.customer(jdbc.sql("SELECT customer_id FROM account WHERE id = ?")
+                .param(UUID.fromString(accountId)).query(UUID.class).single());
     }
 
     private String ibanOf(String accountId) {
@@ -299,7 +322,7 @@ class AccountApiPostgresTest {
     }
 
     private String openAccount() throws Exception {
-        String created = mockMvc.perform(post("/accounts")
+        String created = perform(post("/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"customerId\":\"" + newCustomer() + "\"}"))
                 .andExpect(status().isCreated())
@@ -308,7 +331,7 @@ class AccountApiPostgresTest {
     }
 
     private ResultActions postDeposit(String accountId, String amount, String currency) throws Exception {
-        return mockMvc.perform(post("/accounts/{id}/deposits", accountId)
+        return perform(post("/accounts/{id}/deposits", accountId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"amount\":" + amount + ",\"currency\":\"" + currency + "\"}"));
     }
@@ -322,7 +345,7 @@ class AccountApiPostgresTest {
 
     @Test
     void unknownAccountStillReturns404() throws Exception {
-        mockMvc.perform(get("/accounts/{id}", UUID.randomUUID()))
+        perform(get("/accounts/{id}", UUID.randomUUID()))
                 .andExpect(status().isNotFound());
     }
 }

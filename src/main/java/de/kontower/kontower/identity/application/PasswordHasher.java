@@ -11,4 +11,10 @@ public interface PasswordHasher {
 
     /** Returns a salted hash: the same password gives a different hash each time. Slow on purpose. */
     PasswordHash hash(RawPassword password);
+
+    /**
+     * Returns whether the hash was made from this password. As slow as {@link #hash}. The password is
+     * plain text and not a {@link RawPassword}, so a later change of the rules locks nobody out.
+     */
+    boolean matches(String password, PasswordHash hash);
 }

@@ -11,6 +11,7 @@ import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.support.customer.TestCustomers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
@@ -144,12 +145,12 @@ class JdbcAccountNumberSequencePostgresTest {
         OpenAccountService beforeRestart = openAccountServiceWithFreshSequence();
         Set<String> ibans = new HashSet<>();
         for (int i = 0; i < 4; i++) {
-            ibans.add(beforeRestart.openAccount(newCustomer()).iban().value());
+            ibans.add(beforeRestart.openAccount(Caller.employee(), newCustomer()).iban().value());
         }
 
         // "Restart": new sequence and generator instances. The in-memory sequence would start at
         // serial 1 again here; the database sequence continues.
-        Account afterRestart = openAccountServiceWithFreshSequence().openAccount(newCustomer());
+        Account afterRestart = openAccountServiceWithFreshSequence().openAccount(Caller.employee(), newCustomer());
 
         assertThat(ibans).hasSize(4);
         assertThat(ibans).doesNotContain(afterRestart.iban().value());

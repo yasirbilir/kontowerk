@@ -22,6 +22,7 @@ import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRe
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
 import de.kontower.kontower.account.infrastructure.persistence.JpaAccountRepositoryAdapter;
 import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
 import de.kontower.kontower.support.customer.TestCustomers;
@@ -90,8 +91,8 @@ class AccountConfigurationTest {
         UUID idempotencyKey = UUID.randomUUID();
 
         assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
-            Account source = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
-            Account target = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
+            Account source = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
+            Account target = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
             transferRepository.save(new Transfer(UUID.randomUUID(), source.id(), source.iban(),
                     target.id(), target.iban(), Money.of(BigDecimal.TEN, Currency.getInstance("EUR")),
                     Instant.now(), idempotencyKey));
@@ -118,7 +119,7 @@ class AccountConfigurationTest {
     void openedAccountGetsIbanWithKontoWerkBankCodeAndBranch() {
         // The Spring context (and its sequence) may be shared with other tests,
         // so only the structure is asserted here, not a specific serial number.
-        Account account = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService));
+        Account account = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
 
         String iban = account.iban().value();
         assertThat(iban).hasSize(22).startsWith("DE");

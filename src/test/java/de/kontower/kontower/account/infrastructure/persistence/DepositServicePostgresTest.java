@@ -9,6 +9,7 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.customer.application.CreateCustomerService;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.support.customer.TestCustomers;
@@ -53,7 +54,7 @@ class DepositServicePostgresTest {
 
     @Test
     void everyDepositIncrementsTheEntityVersionByOne() {
-        UUID id = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService)).id();
+        UUID id = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService)).id();
         assertRow(id, "0.00", 0);
 
         depositService.deposit(id, eur("100.00"));
@@ -69,7 +70,7 @@ class DepositServicePostgresTest {
      */
     @Test
     void oneOfTwoConcurrentDepositsConflictsAndSucceedsWhenRetried() throws Exception {
-        UUID id = openAccountService.openAccount(TestCustomers.newCustomer(createCustomerService)).id();
+        UUID id = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService)).id();
         depositService.deposit(id, eur("100.00"));
         AccountRepository bothReadFirst = new BothReadBeforeAnySaves(accountRepository);
 

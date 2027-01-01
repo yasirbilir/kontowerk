@@ -7,6 +7,7 @@ import de.kontower.kontower.customer.domain.Customer;
 import de.kontower.kontower.customer.domain.CustomerNumber;
 import de.kontower.kontower.customer.domain.CustomerStatus;
 import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerRepository;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -17,6 +18,16 @@ class GetCustomerServiceTest {
     private final InMemoryCustomerRepository repository = new InMemoryCustomerRepository();
     private final GetCustomerService service =
             new GetCustomerService(repository, new DirectTransactionRunner(repository));
+
+    /** The rule alone: a refused caller gets "not found" before the repository is asked. */
+    @Test
+    void anotherCustomerGetsNotFound() {
+        UUID customerId = UUID.randomUUID();
+
+        assertThatThrownBy(() -> service.getCustomer(Caller.customer(UUID.randomUUID()), customerId))
+                .isInstanceOfSatisfying(CustomerNotFoundException.class,
+                        e -> assertThat(e.customerId()).isEqualTo(customerId));
+    }
 
     @Test
     void returnsTheStoredCustomer() {

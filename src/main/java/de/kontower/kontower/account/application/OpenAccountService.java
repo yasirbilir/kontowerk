@@ -4,6 +4,7 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import java.math.BigDecimal;
 import java.util.Currency;
@@ -38,18 +39,21 @@ public class OpenAccountService {
     }
 
     /**
-     * Opens a new ACTIVE account with a zero EUR balance.
+     * Opens a new ACTIVE account with a zero EUR balance. Customers open accounts only for themselves,
+     * employees for every customer.
      *
-     * @throws NullPointerException         if {@code customerId} is null
-     * @throws CustomerNotEligibleException if the customer does not exist or is not active
+     * @throws NullPointerException         if an argument is null
+     * @throws CustomerNotEligibleException if the customer does not exist, is not active, or is somebody
+     *                                      else than the calling customer
      * @throws IllegalStateException        if no unassigned IBAN could be obtained
      *                                      within {@value #MAX_IBAN_ATTEMPTS} attempts
      */
-    public Account openAccount(UUID customerId) {
+    public Account openAccount(Caller caller, UUID customerId) {
+        Objects.requireNonNull(caller, "caller must not be null");
         Objects.requireNonNull(customerId, "customerId must not be null");
 
         return transactionRunner.inTransaction(() -> {
-            if (!customerDirectory.isActiveCustomer(customerId)) {
+            if (!caller.mayAccess(customerId) || !customerDirectory.isActiveCustomer(customerId)) {
                 throw new CustomerNotEligibleException();
             }
 

@@ -46,6 +46,15 @@ class UserTest {
     }
 
     @Test
+    void createdEmployeeIsActiveAndHasNoCustomer() {
+        User employee = User.createEmployee(ID, EMAIL, HASH);
+
+        assertThat(employee.role()).isEqualTo(Role.EMPLOYEE);
+        assertThat(employee.status()).isEqualTo(UserStatus.ACTIVE);
+        assertThat(employee.customerId()).isEmpty();
+    }
+
+    @Test
     void userCanBeLockedAndUnlocked() {
         User user = User.registerCustomer(ID, EMAIL, HASH, CUSTOMER_ID);
         user.lock();

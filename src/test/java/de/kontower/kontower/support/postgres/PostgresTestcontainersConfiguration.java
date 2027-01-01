@@ -1,8 +1,11 @@
 package de.kontower.kontower.support.postgres;
 
+import java.security.SecureRandom;
+import java.util.Base64;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -31,5 +34,14 @@ public class PostgresTestcontainersConfiguration {
     @ServiceConnection
     PostgreSQLContainer postgresContainer() {
         return new PostgreSQLContainer(POSTGRES_IMAGE);
+    }
+
+    /** A new secret for every run, so that no secret is stored in the repository. */
+    @Bean
+    DynamicPropertyRegistrar jwtSecretProperty() {
+        byte[] secret = new byte[32];
+        new SecureRandom().nextBytes(secret);
+        String base64 = Base64.getEncoder().encodeToString(secret);
+        return registry -> registry.add("KONTOWER_JWT_SECRET", () -> base64);
     }
 }

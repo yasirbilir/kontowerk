@@ -37,6 +37,7 @@ and frameworks.
 
 - **Create and get a customer:** `POST /customers` registers an individual with a system-generated 10-digit customer number; `GET /customers/{customerId}` returns it.
 - **Register:** `POST /registrations` creates a customer together with a user (email and password) in one transaction. The password is stored only as a BCrypt hash.
+- **Login and access control:** `POST /login` returns a signed access token (JWT). Customers see and use only their own data and accounts; employees serve all customers. Failed logins are limited.
 - **Open an account:** `POST /accounts` creates, for an existing `ACTIVE` customer, an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
 - **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
@@ -69,11 +70,11 @@ flowchart LR
     client --> customer
     infra -- "CustomerModuleDirectory" --> customer
 
-    identity["identity module<br/>same four layers<br/>User, Email, PasswordHash, Role, UserStatus"]
+    identity["identity module<br/>same four layers<br/>User, Email, PasswordHash, Role, UserStatus<br/>Spring Security, access tokens"]
     client --> identity
     identity -- "CustomerModuleRegistration" --> customer
 
-    shared["shared<br/>TransactionRunner with its implementations,<br/>ConcurrencyConflictException, GlobalExceptionHandler"]
+    shared["shared<br/>TransactionRunner with its implementations,<br/>ConcurrencyConflictException, Caller, GlobalExceptionHandler"]
 
     api --> app
     app --> domain
@@ -114,15 +115,15 @@ src/main/java/de/kontower/kontower
 │       └── persistence         in-memory and PostgreSQL adapters, customer numbers
 ├── identity
 │   ├── api                     REST controller, request/response DTOs
-│   ├── application             registration use case, ports, application exceptions
+│   ├── application             registration, login, first employee, ports, application exceptions
 │   ├── domain                  User, Email, RawPassword, PasswordHash, Role, UserStatus
 │   └── infrastructure
 │       ├── config              Spring bean wiring
 │       ├── customer            adapter to the customer module
 │       ├── persistence         in-memory and PostgreSQL adapters
-│       └── security            password hashing (BCrypt)
+│       └── security            Spring Security, JWT, password hashing (BCrypt), login limits
 └── shared                      used by all modules, never depends on one
-    ├── application             TransactionRunner port, ConcurrencyConflictException
+    ├── application             TransactionRunner port, Caller, ConcurrencyConflictException
     ├── config                  wiring of the transaction runner
     ├── exception               global exception handler
     └── persistence             in-memory and PostgreSQL transaction runners, helpers for adapters
@@ -146,6 +147,17 @@ The `identity` module follows the same pattern: its port `CustomerRegistration` 
 `CustomerModuleRegistration`, which calls `CreateCustomerService`. That use case joins the transaction of
 the registration, so a customer and a user are stored together or not at all. Neither `customer` nor
 `account` knows `identity`.
+
+Access control is split in three, so that each rule is in the module it belongs to:
+
+| Question | Where | Answer if not |
+|---|---|---|
+| Is there a valid token of an active user? | `SecurityConfiguration` in `identity`; closed by default | `401` |
+| May this role do this at all? | `@PreAuthorize` at the controller method | `403` |
+| Is it the caller's own data? | use case, with `Caller` from `shared` | `404`, as if it did not exist |
+
+`Caller` only says "an employee" or "the customer with this id". It is in `shared`, because `account` and
+`customer` both need it and must not know `identity`.
 
 ## Domain model
 
@@ -184,7 +196,7 @@ A user is a login, not a customer. It refers to a customer only by id.
 | Role | Customer | Created by |
 |---|---|---|
 | `CUSTOMER` | exactly one; a customer has at most one user | self-registration |
-| `EMPLOYEE` | none | no endpoint yet |
+| `EMPLOYEE` | none | the first one at startup, see [First employee](#first-employee); no endpoint yet |
 
 - **Email:** trimmed and converted to lower case, unique in this form. **Only ASCII addresses are accepted**,
   so `jörg@example.de` is rejected. Unicode has different letters that look the same, which would make
@@ -194,7 +206,27 @@ A user is a login, not a customer. It refers to a customer only by id.
   because it is slow on purpose.
 - Passwords, hashes and email addresses are hidden in `toString()`, so they do not end up in logs.
 
-The project uses only the library `spring-security-crypto` for hashing. Spring Security is not active yet.
+- **Status:** a `LOCKED` user and the user of a `BLOCKED` customer cannot log in, and their tokens stop
+  working with the next request. Their accounts do not change. No endpoint can lock or block yet.
+
+### Access rights
+
+| Operation | `CUSTOMER` | `EMPLOYEE` |
+|---|---|---|
+| Create a customer | no | yes |
+| See a customer | only themselves | yes |
+| Open an account | only for themselves | yes |
+| See an account and its transfers | only their own | yes |
+| Deposit | no | yes |
+| Transfer | only from their own accounts | no |
+
+- **Customers cannot deposit**, because nobody checks where the money comes from. They could increase
+  their own balance as they like. A deposit stands for cash at the counter.
+- **Employees cannot transfer**, because a transfer is an order of the account holder. The stored transfer
+  does not say who ordered it, so a transfer by an employee would look like one by the customer. It would
+  also allow one person to deposit money and move it on without anybody else. Transfers on behalf of a
+  customer would need their own use case that records the employee and the order, and ideally a second
+  employee who approves it.
 
 ### Account numbers and IBANs
 
@@ -216,6 +248,7 @@ again by the `Iban` value object. The full explanation is in
 | Method | Path | Description | Success |
 |---|---|---|---|
 | `POST` | `/registrations` | Register as a new customer with a login | `201 Created` |
+| `POST` | `/login` | Log in and get an access token | `200 OK` |
 | `POST` | `/customers` | Create a customer without a login | `201 Created` |
 | `GET` | `/customers/{customerId}` | Get a customer by id | `200 OK` |
 | `POST` | `/accounts` | Open a new account for a customer | `201 Created` |
@@ -244,12 +277,39 @@ Creates a customer and a user in one transaction:
 }
 ```
 
-The role is always `CUSTOMER`; a `role` in the request is ignored. There is no login yet.
+The role is always `CUSTOMER`; a `role` in the request is ignored.
+
+### Log in
+
+```bash
+curl -i -X POST http://localhost:8080/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"ada@example.de","password":"correct horse battery"}'
+```
+
+```json
+{"accessToken": "eyJhbGciOiJIUzI1NiJ9...", "tokenType": "Bearer", "expiresInSeconds": 900}
+```
+
+All requests except for registration and login need the token. In the following examples it is in the
+variable `TOKEN`:
+
+```bash
+TOKEN='eyJhbGciOiJIUzI1NiJ9...'
+```
+
+The token is a JWT, signed with HS256, and contains only the user id. Role and status are read from the
+database for every request. There is no refresh token; after 15 minutes the user logs in again.
+
+An unknown address, a wrong password, a locked user and a blocked customer all get the same `401`.
+Within 15 minutes, 5 logins may fail for one client and address, 50 for one client and 50 for one address.
+After that the answer is `429` with `Retry-After`, without checking the password.
 
 ### Create a customer
 
 ```bash
 curl -i -X POST http://localhost:8080/customers \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"firstName":"Ada","lastName":"Lovelace","dateOfBirth":"1990-05-17"}'
 ```
@@ -272,6 +332,7 @@ The response is `201 Created`, with the path of the new customer in the `Locatio
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"customerId":"3f2c1a9e-8b4d-4e6f-9a12-5c7d8e9f0a1b"}'
 ```
@@ -297,7 +358,8 @@ Location: /accounts/24855468-9f3c-4106-b31f-f843f3b65c75
 ### Get an account
 
 ```bash
-curl -i http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75
+curl -i http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75 \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 The response has the same format as above.
@@ -306,6 +368,7 @@ The response has the same format as above.
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/deposits \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"amount":25.50,"currency":"EUR"}'
 ```
@@ -333,6 +396,7 @@ The account in the path sends the money; the receiving account is given by its I
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/transfers \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: 7c1f0c1e-6f0b-4f0e-9d55-0f6f7f0f2a11' \
   -d '{"targetIban":"DE39100200300010000002","amount":25.50,"currency":"EUR"}'
@@ -359,7 +423,8 @@ the same key**; a new key means a new transfer. The same key with different cont
 ### List transfers
 
 ```bash
-curl -i 'http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/transfers?page=0&size=20'
+curl -i 'http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/transfers?page=0&size=20' \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 The response is a list in the format above, newest first. `direction` is `OUTGOING` for sent and
@@ -376,10 +441,13 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | Status | When |
 |---|---|
 | `400 Bad Request` | missing or invalid `email`, `password`, `firstName`, `lastName`, `dateOfBirth`, `customerId`, `amount`, `currency`, `targetIban` or `Idempotency-Key`, invalid `page` or `size`, malformed JSON, invalid UUID in the path |
-| `404 Not Found` | the account or customer in the path does not exist |
+| `401 Unauthorized` | the access token is missing, invalid or expired, its user is locked or its customer blocked; or a login failed |
+| `403 Forbidden` | the role does not allow this operation |
+| `404 Not Found` | the account or customer in the path does not exist or belongs to somebody else |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
-| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the email address is already used, the `customerId` for a new account belongs to no customer or to a `BLOCKED` one, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
+| `429 Too Many Requests` | too many failed logins; `Retry-After` says how many seconds to wait |
+| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the email address is already used, the `customerId` for a new account belongs to no customer, to a `BLOCKED` one or to somebody else, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
 
 An unknown, inactive or otherwise unusable target account always gives the same `422` answer, so the
 response does not reveal the state of someone else's account. An unknown and a `BLOCKED` customer also
@@ -387,9 +455,13 @@ get the same answer. It is `422` and not `404`, because `404` is about the resou
 
 ### Known limitations
 
-- **No authentication or authorization:** every client can read every customer's personal data and every account, and transfer money from it. Do not store real personal data; see the [roadmap](#roadmap).
-- **No login yet:** users can register, but not log in. Email addresses are not verified, so anybody can register with somebody else's address.
-- **Registration reveals used addresses:** the `422` answer shows that an email address is registered, and the number of attempts is not limited.
+- **Learning project:** do not store real personal data.
+- **No HTTPS by itself:** passwords and tokens are only safe if a proxy in front of the application adds HTTPS.
+- **Email addresses are not verified:** anybody can register with somebody else's address.
+- **Login limits are in memory:** they are lost on restart and not shared between several instances. Behind a proxy all clients have the address of the proxy and share one limit of 50.
+- **No logout:** a token works until it expires, unless the user is locked.
+- **One employee only:** employees cannot create other employees yet, and passwords cannot be changed.
+- **Registration reveals used addresses:** the `422` answer shows that an email address is registered, and the number of registrations is not limited.
 - **Blocking while an account is opened:** no endpoint can block a customer yet. Once there is one, a customer who is blocked at the same moment could still get the account, because the check does not lock the customer.
 - **No idempotency for deposits:** unlike transfers, deposits have no idempotency key. A repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
   - `404` and `422`: the deposit was rejected and nothing was stored.
@@ -448,6 +520,31 @@ credentials are stored in the repository.
 | `KONTOWER_DB_URL` | no | `jdbc:postgresql://localhost:5432/kontower` |
 | `KONTOWER_DB_USERNAME` | yes | none |
 | `KONTOWER_DB_PASSWORD` | yes | none |
+| `KONTOWER_JWT_SECRET` | yes | none |
+
+`KONTOWER_JWT_SECRET` signs the access tokens. Create it with `openssl rand -base64 32`. The application
+does not start without it, and accepts only the format of this command: the canonical Base64 encoding,
+with padding, of exactly 32 bytes. It also rejects some obvious patterns in the decoded bytes: only
+printable text, repetitions and sequences.
+
+**These checks find mistakes; they do not prove that a secret is random.** A predictable value can have the
+right format, for example typed text with the right length and ending. So never write a secret
+yourself, always use a generator.
+
+A new secret makes all issued tokens invalid. The default profile creates a random secret at every start.
+
+### First employee
+
+Set these variables in any profile to create the first employee at startup, then remove them:
+
+| Variable | Value |
+|---|---|
+| `KONTOWER_FIRST_EMPLOYEE_EMAIL` | an email address that no customer uses |
+| `KONTOWER_FIRST_EMPLOYEE_PASSWORD` | at least 12 characters |
+
+Nothing happens if there already is an employee. If only one variable is set or a value is invalid, the
+application does not start. Several instances can start at the same time: a PostgreSQL advisory lock makes
+sure that only one of them creates an employee.
 
 > **Migration status:** the `postgres` profile is fully database-backed and covered by
 > integration tests against a real PostgreSQL (Testcontainers). The default profile is still
@@ -477,6 +574,7 @@ Every use case that changes several accounts must save them in this order.
 
 The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc, Testcontainers). They cover:
 
+- **Security:** every endpoint without a token, every row of the access table, forged and expired tokens, locked users, login limits, and that no password, hash or token is logged.
 - **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, customer data and customer numbers, email addresses, passwords and the rules for user roles.
 - **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
 - **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases with rollback and Spring wiring.
@@ -501,7 +599,8 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [x] Link accounts to existing customers
 - [ ] Idempotent deposits and a complete account transaction history (ledger)
 - [x] Identity module: users, roles and self-registration
-- [ ] Authentication and authorization
+- [x] Authentication and authorization: login, access tokens, roles and account ownership
+- [ ] Endpoints to lock users, block customers and create employees
 
 ## Further documentation
 

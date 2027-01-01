@@ -12,6 +12,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.jayway.jsonpath.JsonPath;
+import de.kontower.kontower.identity.application.TokenIssuer;
+import de.kontower.kontower.identity.application.UserRepository;
+import de.kontower.kontower.support.identity.TestLogins;
 import java.time.LocalDate;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,7 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** End-to-end MVC tests for the customer endpoints with the real Spring wiring of the default profile. */
 @SpringBootTest
@@ -35,8 +39,20 @@ class CustomerControllerTest {
     @Autowired
     private MockMvc mockMvc;
 
+    private TestLogins logins;
+
+    @Autowired
+    void createLogins(UserRepository users, TokenIssuer tokenIssuer) {
+        logins = new TestLogins(users, tokenIssuer);
+    }
+
+    /** As an employee, who may do everything except for transfers. */
+    private ResultActions perform(MockHttpServletRequestBuilder request) throws Exception {
+        return mockMvc.perform(request.with(logins.employee()));
+    }
+
     private ResultActions postCustomers(String json) throws Exception {
-        return mockMvc.perform(post("/customers").contentType(MediaType.APPLICATION_JSON).content(json));
+        return perform(post("/customers").contentType(MediaType.APPLICATION_JSON).content(json));
     }
 
     private static String body(String firstName, String lastName, String dateOfBirth) {
@@ -69,7 +85,7 @@ class CustomerControllerTest {
         String location = created.getHeader("Location");
 
         assertThat(location).isEqualTo("/customers/" + JsonPath.read(json, "$.customerId"));
-        mockMvc.perform(get(location)).andExpect(status().isOk()).andExpect(content().string(json));
+        perform(get(location)).andExpect(status().isOk()).andExpect(content().string(json));
     }
 
     @Test
@@ -130,7 +146,7 @@ class CustomerControllerTest {
 
     @Test
     void nonJsonContentTypeReturnsUnsupportedMediaType() throws Exception {
-        mockMvc.perform(post("/customers").contentType(MediaType.TEXT_PLAIN).content("hello"))
+        perform(post("/customers").contentType(MediaType.TEXT_PLAIN).content("hello"))
                 .andExpect(status().isUnsupportedMediaType());
     }
 
@@ -140,14 +156,14 @@ class CustomerControllerTest {
     void unknownCustomerReturnsNotFound() throws Exception {
         UUID unknownId = UUID.randomUUID();
 
-        expectProblem(mockMvc.perform(get("/customers/{id}", unknownId)), 404)
+        expectProblem(perform(get("/customers/{id}", unknownId)), 404)
                 .andExpect(jsonPath("$.title").value("Not Found"))
                 .andExpect(jsonPath("$.detail").value("Customer " + unknownId + " was not found"));
     }
 
     @Test
     void invalidUuidInThePathReturnsBadRequest() throws Exception {
-        expectProblem(mockMvc.perform(get("/customers/not-a-uuid")), 400);
+        expectProblem(perform(get("/customers/not-a-uuid")), 400);
     }
 
     private static ResultActions expectProblem(ResultActions response, int status) throws Exception {
