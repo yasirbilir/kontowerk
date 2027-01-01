@@ -3,22 +3,19 @@ package de.kontower.kontower.account.infrastructure.persistence;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
-import de.kontower.kontower.shared.application.TransactionRunner;
-import de.kontower.kontower.shared.persistence.SpringTransactionRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * PostgreSQL persistence for the account module, active only in the {@code postgres} profile.
  * <p>
  * It lives in the persistence package so that its classes can stay package-private. It replaces
- * the in-memory {@code accountRepository}, {@code transferRepository},
- * {@code accountNumberSequence} and {@code transactionRunner} beans of
- * {@code config.AccountConfiguration}, which are excluded in this profile; the bean names are
- * the same, so the two variants can never be registered together.
+ * the in-memory {@code accountRepository}, {@code transferRepository} and
+ * {@code accountNumberSequence} beans of {@code config.AccountConfiguration}, which are excluded in
+ * this profile; the bean names are the same, so the two variants can never be registered together.
+ * Transactions are configured for all modules in {@code shared.config.TransactionConfiguration}.
  * Spring Data creates {@link SpringDataAccountRepository} and {@link SpringDataTransferRepository}
  * itself; the stateless mappers need no beans of their own.
  */
@@ -40,11 +37,5 @@ class PostgresPersistenceConfiguration {
     @Bean
     AccountNumberSequence accountNumberSequence(JdbcClient jdbcClient) {
         return new JdbcAccountNumberSequence(jdbcClient);
-    }
-
-    /** Use-case transactions on the JPA transaction manager auto-configured by Spring Boot. */
-    @Bean
-    TransactionRunner transactionRunner(PlatformTransactionManager transactionManager) {
-        return new SpringTransactionRunner(transactionManager);
     }
 }

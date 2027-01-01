@@ -15,7 +15,6 @@ import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
 import de.kontower.kontower.shared.application.TransactionRunner;
-import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
 import java.time.Clock;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -25,12 +24,15 @@ import org.springframework.context.annotation.Profile;
  * Spring wiring for the account module. Domain and application classes stay free of
  * Spring annotations; they are instantiated here.
  * <p>
- * The {@link AccountRepository}, the {@link TransferRepository}, the {@link AccountNumberSequence}
- * and the {@link TransactionRunner} depend on the profile: the in-memory implementations below are used
- * unless the {@code postgres} profile is active, in which case
- * {@code persistence.PostgresPersistenceConfiguration} provides the JPA adapters, the PostgreSQL
- * sequence and Spring-managed transactions instead. The beans have the same names in both places, so the two
- * variants can never exist together.
+ * The {@link AccountRepository}, the {@link TransferRepository} and the {@link AccountNumberSequence}
+ * depend on the profile: the in-memory implementations below are used unless the {@code postgres}
+ * profile is active, in which case {@code persistence.PostgresPersistenceConfiguration} provides the
+ * JPA adapters and the PostgreSQL sequence instead. The beans have the same names in both places, so
+ * the two variants can never exist together. The {@link TransactionRunner} is shared by all modules
+ * and comes from {@code shared.config.TransactionConfiguration}.
+ * <p>
+ * The in-memory repository beans are declared with their concrete types, so that Spring finds them as
+ * {@code InMemoryStore} and the transaction runner can roll them back.
  */
 @Configuration(proxyBeanMethods = false)
 public class AccountConfiguration {
@@ -55,13 +57,6 @@ public class AccountConfiguration {
     @Profile("!postgres")
     AccountNumberSequence accountNumberSequence() {
         return new InMemoryAccountNumberSequence();
-    }
-
-    @Bean
-    @Profile("!postgres")
-    TransactionRunner transactionRunner(InMemoryAccountRepository accountRepository,
-            InMemoryTransferRepository transferRepository) {
-        return new DirectTransactionRunner(accountRepository, transferRepository);
     }
 
     @Bean
