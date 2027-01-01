@@ -5,11 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.OpenAccountService;
-import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
+import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.util.ArrayList;
 import java.util.HashSet;

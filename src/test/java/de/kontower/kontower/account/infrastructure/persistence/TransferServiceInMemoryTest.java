@@ -11,6 +11,7 @@ import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.ArrayList;

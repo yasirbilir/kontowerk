@@ -1,4 +1,4 @@
-package de.kontower.kontower.account.application;
+package de.kontower.kontower.shared.application;
 
 import java.util.function.Supplier;
 

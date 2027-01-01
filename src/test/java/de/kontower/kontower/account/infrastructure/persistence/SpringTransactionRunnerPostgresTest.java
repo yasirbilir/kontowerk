@@ -4,12 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
-import de.kontower.kontower.account.application.ConcurrencyConflictException;
-import de.kontower.kontower.account.application.TransactionRunner;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
+import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.shared.persistence.SpringTransactionRunner;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.math.BigInteger;

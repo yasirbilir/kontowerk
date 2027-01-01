@@ -1,4 +1,4 @@
-package de.kontower.kontower.account.application;
+package de.kontower.kontower.shared.application;
 
 /**
  * Thrown by the {@link TransactionRunner} when a use case conflicts with another transaction that

@@ -1,6 +1,7 @@
 package de.kontower.kontower.account.application;
 
 import de.kontower.kontower.account.domain.Transfer;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;

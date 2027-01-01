@@ -1,7 +1,7 @@
-package de.kontower.kontower.account.infrastructure.persistence;
+package de.kontower.kontower.shared.persistence;
 
-import de.kontower.kontower.account.application.ConcurrencyConflictException;
-import de.kontower.kontower.account.application.TransactionRunner;
+import de.kontower.kontower.shared.application.ConcurrencyConflictException;
+import de.kontower.kontower.shared.application.TransactionRunner;
 import java.util.Objects;
 import java.util.function.Supplier;
 import org.springframework.dao.ConcurrencyFailureException;
@@ -22,12 +22,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * unchanged. That includes {@code TransactionSystemException}: after a failed commit it can be
  * unknown whether the data was stored, so it must not be reported as a safely retryable conflict.
  */
-class SpringTransactionRunner implements TransactionRunner {
+public class SpringTransactionRunner implements TransactionRunner {
 
     private final TransactionTemplate readWrite;
     private final TransactionTemplate readOnly;
 
-    SpringTransactionRunner(PlatformTransactionManager transactionManager) {
+    public SpringTransactionRunner(PlatformTransactionManager transactionManager) {
         Objects.requireNonNull(transactionManager, "transactionManager must not be null");
         this.readWrite = new TransactionTemplate(transactionManager);
         this.readOnly = new TransactionTemplate(transactionManager);
