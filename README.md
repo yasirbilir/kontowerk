@@ -36,6 +36,7 @@ and frameworks.
 ## Features
 
 - **Create and get a customer:** `POST /customers` registers an individual with a system-generated 10-digit customer number; `GET /customers/{customerId}` returns it.
+- **Register:** `POST /registrations` creates a customer together with a user (email and password) in one transaction. The password is stored only as a BCrypt hash.
 - **Open an account:** `POST /accounts` creates, for an existing `ACTIVE` customer, an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
 - **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
@@ -68,6 +69,10 @@ flowchart LR
     client --> customer
     infra -- "CustomerModuleDirectory" --> customer
 
+    identity["identity module<br/>same four layers<br/>User, Email, PasswordHash, Role, UserStatus"]
+    client --> identity
+    identity -- "CustomerModuleRegistration" --> customer
+
     shared["shared<br/>TransactionRunner with its implementations,<br/>ConcurrencyConflictException, GlobalExceptionHandler"]
 
     api --> app
@@ -76,6 +81,7 @@ flowchart LR
     infra --> domain
     account --> shared
     customer --> shared
+    identity --> shared
 ```
 
 | Layer | Responsibility | Framework dependencies |
@@ -106,6 +112,15 @@ src/main/java/de/kontower/kontower
 │   └── infrastructure
 │       ├── config              Spring bean wiring
 │       └── persistence         in-memory and PostgreSQL adapters, customer numbers
+├── identity
+│   ├── api                     REST controller, request/response DTOs
+│   ├── application             registration use case, ports, application exceptions
+│   ├── domain                  User, Email, RawPassword, PasswordHash, Role, UserStatus
+│   └── infrastructure
+│       ├── config              Spring bean wiring
+│       ├── customer            adapter to the customer module
+│       ├── persistence         in-memory and PostgreSQL adapters
+│       └── security            password hashing (BCrypt)
 └── shared                      used by all modules, never depends on one
     ├── application             TransactionRunner port, ConcurrencyConflictException
     ├── config                  wiring of the transaction runner
@@ -126,6 +141,11 @@ whether a customer is active. The adapter `CustomerModuleDirectory` calls the us
 `GetCustomerService` of the `customer` module, never its repository or table. So only the
 infrastructure layer of `account` depends on the other module, and the check is the same in both
 profiles.
+
+The `identity` module follows the same pattern: its port `CustomerRegistration` is implemented by
+`CustomerModuleRegistration`, which calls `CreateCustomerService`. That use case joins the transaction of
+the registration, so a customer and a user are stored together or not at all. Neither `customer` nor
+`account` knows `identity`.
 
 ## Domain model
 
@@ -157,6 +177,25 @@ stateDiagram-v2
 - In PostgreSQL, the foreign key `fk_account_customer` also guarantees that the customer exists.
 - Blocking a customer does not change existing accounts; they have their own status.
 
+### Users
+
+A user is a login, not a customer. It refers to a customer only by id.
+
+| Role | Customer | Created by |
+|---|---|---|
+| `CUSTOMER` | exactly one; a customer has at most one user | self-registration |
+| `EMPLOYEE` | none | no endpoint yet |
+
+- **Email:** trimmed and converted to lower case, unique in this form. **Only ASCII addresses are accepted**,
+  so `jörg@example.de` is rejected. Unicode has different letters that look the same, which would make
+  uniqueness unreliable. A domain with special characters can be entered in its ASCII form (`xn--...`).
+- **Password:** at least 12 characters and at most 72 bytes in UTF-8, the limit of BCrypt; a letter such as
+  `ü` needs two bytes. Only the BCrypt hash is stored. It is calculated before the transaction starts,
+  because it is slow on purpose.
+- Passwords, hashes and email addresses are hidden in `toString()`, so they do not end up in logs.
+
+The project uses only the library `spring-security-crypto` for hashing. Spring Security is not active yet.
+
 ### Account numbers and IBANs
 
 ```text
@@ -176,13 +215,36 @@ again by the `Iban` value object. The full explanation is in
 
 | Method | Path | Description | Success |
 |---|---|---|---|
-| `POST` | `/customers` | Create a customer | `201 Created` |
+| `POST` | `/registrations` | Register as a new customer with a login | `201 Created` |
+| `POST` | `/customers` | Create a customer without a login | `201 Created` |
 | `GET` | `/customers/{customerId}` | Get a customer by id | `200 OK` |
 | `POST` | `/accounts` | Open a new account for a customer | `201 Created` |
 | `GET` | `/accounts/{accountId}` | Get an account by id | `200 OK` |
 | `POST` | `/accounts/{accountId}/deposits` | Deposit money into an account | `200 OK` |
 | `POST` | `/accounts/{accountId}/transfers` | Transfer money to another account | `201 Created` |
 | `GET` | `/accounts/{accountId}/transfers` | List the transfers of an account | `200 OK` |
+
+### Register
+
+```bash
+curl -i -X POST http://localhost:8080/registrations \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"ada@example.de","password":"correct horse battery","firstName":"Ada","lastName":"Lovelace","dateOfBirth":"1990-05-17"}'
+```
+
+Creates a customer and a user in one transaction:
+
+```json
+{
+  "userId": "b0c6a1de-52f7-4c8e-8d0b-6a2f4e9c7d11",
+  "customerId": "3f2c1a9e-8b4d-4e6f-9a12-5c7d8e9f0a1b",
+  "email": "ada@example.de",
+  "role": "CUSTOMER",
+  "status": "ACTIVE"
+}
+```
+
+The role is always `CUSTOMER`; a `role` in the request is ignored. There is no login yet.
 
 ### Create a customer
 
@@ -313,11 +375,11 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 
 | Status | When |
 |---|---|
-| `400 Bad Request` | missing or invalid `firstName`, `lastName`, `dateOfBirth`, `customerId`, `amount`, `currency`, `targetIban` or `Idempotency-Key`, invalid `page` or `size`, malformed JSON, invalid UUID in the path |
+| `400 Bad Request` | missing or invalid `email`, `password`, `firstName`, `lastName`, `dateOfBirth`, `customerId`, `amount`, `currency`, `targetIban` or `Idempotency-Key`, invalid `page` or `size`, malformed JSON, invalid UUID in the path |
 | `404 Not Found` | the account or customer in the path does not exist |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
-| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the `customerId` for a new account belongs to no customer or to a `BLOCKED` one, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
+| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the email address is already used, the `customerId` for a new account belongs to no customer or to a `BLOCKED` one, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
 
 An unknown, inactive or otherwise unusable target account always gives the same `422` answer, so the
 response does not reveal the state of someone else's account. An unknown and a `BLOCKED` customer also
@@ -326,6 +388,8 @@ get the same answer. It is `422` and not `404`, because `404` is about the resou
 ### Known limitations
 
 - **No authentication or authorization:** every client can read every customer's personal data and every account, and transfer money from it. Do not store real personal data; see the [roadmap](#roadmap).
+- **No login yet:** users can register, but not log in. Email addresses are not verified, so anybody can register with somebody else's address.
+- **Registration reveals used addresses:** the `422` answer shows that an email address is registered, and the number of attempts is not limited.
 - **Blocking while an account is opened:** no endpoint can block a customer yet. Once there is one, a customer who is blocked at the same moment could still get the account, because the check does not lock the customer.
 - **No idempotency for deposits:** unlike transfers, deposits have no idempotency key. A repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
   - `404` and `422`: the deposit was rejected and nothing was stored.
@@ -370,7 +434,7 @@ Docker must be running; otherwise the PostgreSQL integration tests fail.
 | Profile | Activate with | Persistence |
 |---|---|---|
 | default | nothing | In memory. DataSource, JPA and Flyway are not started. Data is lost on restart. |
-| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); customers, accounts and transfers are stored by the JPA adapters; customer and account numbers come from the PostgreSQL sequences `customer_number_seq` and `account_number_serial_seq`. Each use case runs in one database transaction. |
+| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); customers, users, accounts and transfers are stored by the JPA adapters; customer and account numbers come from the PostgreSQL sequences `customer_number_seq` and `account_number_serial_seq`. Each use case runs in one database transaction. |
 
 > **Upgrading a database:** migration `V5` adds the foreign key from accounts to customers. It fails on
 > purpose, and changes nothing, if the database contains accounts whose customer does not exist.
@@ -413,7 +477,7 @@ Every use case that changes several accounts must save them in this order.
 
 The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc, Testcontainers). They cover:
 
-- **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, customer data and customer numbers.
+- **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, customer data and customer numbers, email addresses, passwords and the rules for user roles.
 - **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
 - **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases with rollback and Spring wiring.
 - **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers, rollback and deadlocks against a real PostgreSQL in Docker.
@@ -436,6 +500,7 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [x] Customer module: create and get individual customers
 - [x] Link accounts to existing customers
 - [ ] Idempotent deposits and a complete account transaction history (ledger)
+- [x] Identity module: users, roles and self-registration
 - [ ] Authentication and authorization
 
 ## Further documentation
