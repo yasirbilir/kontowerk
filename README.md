@@ -44,6 +44,7 @@ and frameworks.
 - **Transfer money:** `POST /accounts/{accountId}/transfers` moves money to another KontoWerk account, found by its IBAN. Both balances, the transfer record and the ledger entries are stored together or not at all, and an idempotency key makes repeated requests safe.
 - **Transfer history:** `GET /accounts/{accountId}/transfers` lists outgoing and incoming transfers, newest first.
 - **Double-entry ledger:** every deposit and transfer is also posted as balanced debit and credit entries that can never be changed, see [Ledger](#ledger).
+- **Ledger reconciliation:** at startup and every 24 hours, the ledger is compared with all balances, deposits and transfers, and every difference is logged.
 - **Money value object:** `BigDecimal` amounts, always two decimal places, banker's rounding (`HALF_EVEN`), no negative amounts, currency-safe `add` / `subtract`.
 - **German IBAN value object:** normalization (whitespace, upper case with `Locale.ROOT`) and full ISO 13616 MOD-97 validation.
 - **Account lifecycle:** `ACTIVE → FROZEN → CLOSED` with enforced rules: no deposits or withdrawals unless active, no overdraft, closing only with a zero balance.
@@ -62,9 +63,9 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, DepositRepository,<br/>TransferRepository, LedgerRepository,<br/>IbanGenerator, CustomerDirectory"]
+        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService,<br/>ReconcileLedgerService<br/>ports: AccountRepository, DepositRepository,<br/>TransferRepository, LedgerRepository,<br/>LedgerDiscrepancyFinder, IbanGenerator, CustomerDirectory"]
         domain["domain<br/>Account, Deposit, Transfer, LedgerTransaction,<br/>Money, Iban, AccountStatus"]
-        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryDepositRepository, JpaDepositRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>InMemoryLedgerRepository, JpaLedgerRepositoryAdapter<br/>KontoWerkIbanGenerator, CustomerModuleDirectory,<br/>AccountConfiguration"]
+        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryDepositRepository, JpaDepositRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>InMemoryLedgerRepository, JpaLedgerRepositoryAdapter<br/>JdbcLedgerDiscrepancyFinder, LedgerReconciliationJob<br/>KontoWerkIbanGenerator, CustomerModuleDirectory,<br/>AccountConfiguration"]
     end
 
     customer["customer module<br/>same four layers<br/>Customer, CustomerNumber, CustomerStatus"]
@@ -103,7 +104,7 @@ src/main/java/de/kontower/kontower
 │   ├── application             use cases, ports, application exceptions
 │   ├── domain                  Account, Deposit, Transfer, ledger types, Money, Iban
 │   └── infrastructure
-│       ├── config              Spring bean wiring
+│       ├── config              Spring bean wiring, scheduled ledger reconciliation
 │       ├── customer            adapter to the customer module
 │       ├── iban                account numbering and IBAN calculation
 │       └── persistence         in-memory and PostgreSQL adapters
@@ -219,6 +220,11 @@ nothing. Accounts are always saved before the ledger, so the ledger adds no new 
 `OPENING_BALANCE` for every account that has money at that moment, also for `FROZEN` ones. Older deposits
 and transfers are not posted again, because their amounts are already included. New accounts start with
 zero and need no opening balance.
+
+**Reconciliation.** In the `postgres` profile, the application compares the ledger with all balances, deposits
+and transfers when it starts and then every 24 hours. It only reads, writes every difference to the log as
+`ERROR`, and never corrects anything. Older deposits and transfers, which are not in the ledger on purpose, are
+marked by migration `V10` and not reported. See [Ledger reconciliation](docs/ledger-reconciliation.md).
 
 ### Customers
 
@@ -518,7 +524,7 @@ get the same answer. It is `422` and not `404`, because `404` is about the resou
 - **Registration reveals used addresses:** the `422` answer shows that an email address is registered, and the number of registrations is not limited.
 - **Blocking while an account is opened:** no endpoint can block a customer yet. Once there is one, a customer who is blocked at the same moment could still get the account, because the check does not lock the customer.
 - **The ledger starts with the opening balances:** it cannot show how a balance came about before migration `V9`. Deposits made before migration `V7` are not recorded anywhere.
-- **The ledger is not compared with the balances automatically:** a balance that is changed directly with SQL is not noticed.
+- **Differences between ledger and balances are only logged:** the check runs every 24 hours, and nobody is notified. See [its limitations](docs/ledger-reconciliation.md#known-limitations).
 - **The ledger has no endpoint:** it can only be read in the database.
 - **The ledger is protected against mistakes, not against the owner of the tables:** the application uses the same database user as Flyway, and this user can disable the triggers.
 - **KontoWerk accounts only:** there is no connection to other banks or to SEPA.
@@ -568,6 +574,7 @@ Docker must be running; otherwise the PostgreSQL integration tests fail.
 > Migration `V9` posts the opening balances of the [ledger](#ledger). **Stop all older versions of the
 > application first:** they would change balances without writing to the ledger. During the migration,
 > accounts can be read but not changed. It fails, and changes nothing, if the ledger is not empty.
+> Migration `V10` then marks the older deposits and transfers; new ones wait until it has finished.
 
 The `postgres` profile reads its connection settings from environment variables. No
 credentials are stored in the repository.
@@ -589,6 +596,9 @@ right format, for example typed text with the right length and ending. So never 
 yourself, always use a generator.
 
 A new secret makes all issued tokens invalid. The default profile creates a random secret at every start.
+
+The setting `kontower.ledger-reconciliation.enabled=false` switches the
+[ledger reconciliation](docs/ledger-reconciliation.md#when-it-runs) off.
 
 ### First employee
 
@@ -635,7 +645,7 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, balanced ledger transactions, customer data and customer numbers, email addresses, passwords and the rules for user roles.
 - **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
 - **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases with rollback and Spring wiring.
-- **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers and deposits, ledger constraints and triggers, opening balances, rollback and deadlocks against a real PostgreSQL in Docker.
+- **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers and deposits, ledger constraints and triggers, opening balances, ledger reconciliation, rollback and deadlocks against a real PostgreSQL in Docker.
 - **API:** end-to-end MockMvc tests for every endpoint, including all error responses.
 
 ## Roadmap
@@ -656,7 +666,7 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [x] Link accounts to existing customers
 - [x] Idempotent deposits
 - [x] Double-entry ledger with opening balances
-- [ ] Automatic comparison of ledger and balances
+- [x] Automatic comparison of ledger and balances
 - [ ] Account statement with deposits and transfers
 - [x] Identity module: users, roles and self-registration
 - [x] Authentication and authorization: login, access tokens, roles and account ownership
@@ -665,3 +675,4 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 ## Further documentation
 
 - [Account numbering and IBAN generation](docs/account-numbering-and-iban.md): numbering policy, IBAN structure, MOD-97 calculation, why allocation must be atomic, and the full API reference.
+- [Ledger reconciliation](docs/ledger-reconciliation.md): what is compared, records from before the ledger, schedule, log output, and limitations.

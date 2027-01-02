@@ -50,7 +50,7 @@ class FlywayPostgresMigrationTest {
                 .query(String.class)
                 .list();
 
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
     }
 
     @Test
@@ -143,7 +143,7 @@ class FlywayPostgresMigrationTest {
 
             flyway.migrate();
 
-            assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("9");
+            assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("10");
             assertThat(customerIdsIn(schema)).containsExactly(customerId);
         });
     }

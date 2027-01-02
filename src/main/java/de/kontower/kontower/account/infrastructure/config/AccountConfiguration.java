@@ -7,8 +7,10 @@ import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
+import de.kontower.kontower.account.application.LedgerDiscrepancyFinder;
 import de.kontower.kontower.account.application.LedgerRepository;
 import de.kontower.kontower.account.application.OpenAccountService;
+import de.kontower.kontower.account.application.ReconcileLedgerService;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.customer.CustomerModuleDirectory;
@@ -119,5 +121,13 @@ public class AccountConfiguration {
     GetTransferHistoryService getTransferHistoryService(AccountRepository accountRepository,
             TransferRepository transferRepository, TransactionRunner transactionRunner) {
         return new GetTransferHistoryService(accountRepository, transferRepository, transactionRunner);
+    }
+
+    /** Only with a database: in memory, nothing can change a balance without the ledger. */
+    @Bean
+    @Profile("postgres")
+    ReconcileLedgerService reconcileLedgerService(LedgerDiscrepancyFinder ledgerDiscrepancyFinder,
+            TransactionRunner transactionRunner) {
+        return new ReconcileLedgerService(ledgerDiscrepancyFinder, transactionRunner);
     }
 }

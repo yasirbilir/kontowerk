@@ -17,11 +17,14 @@ import org.springframework.test.context.ActiveProfiles;
  * Every PostgreSQL test class uses exactly this configuration, so Spring's test context cache
  * gives them all the same application context and therefore one shared container. A test that
  * changed any of these settings would get its own context and start a second container.
+ * <p>
+ * The scheduled ledger reconciliation is off, because many tests store accounts without a ledger. The tests
+ * that are about it start it themselves.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
-@SpringBootTest
+@SpringBootTest(properties = "kontower.ledger-reconciliation.enabled=false")
 @AutoConfigureMockMvc
 @ActiveProfiles("postgres")
 @Import(PostgresTestcontainersConfiguration.class)

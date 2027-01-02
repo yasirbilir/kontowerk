@@ -2,6 +2,7 @@ package de.kontower.kontower.account.infrastructure.persistence;
 
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositRepository;
+import de.kontower.kontower.account.application.LedgerDiscrepancyFinder;
 import de.kontower.kontower.account.application.LedgerRepository;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.infrastructure.iban.AccountNumberSequence;
@@ -38,6 +39,12 @@ class PostgresPersistenceConfiguration {
     @Bean
     LedgerRepository ledgerRepository(SpringDataLedgerRepository springDataLedgerRepository) {
         return new JpaLedgerRepositoryAdapter(springDataLedgerRepository, new LedgerJpaMapper());
+    }
+
+    /** Has no in-memory counterpart. */
+    @Bean
+    LedgerDiscrepancyFinder ledgerDiscrepancyFinder(JdbcClient jdbcClient) {
+        return new JdbcLedgerDiscrepancyFinder(jdbcClient);
     }
 
     @Bean

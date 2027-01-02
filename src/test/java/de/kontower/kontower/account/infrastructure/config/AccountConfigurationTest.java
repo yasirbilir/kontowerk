@@ -12,6 +12,7 @@ import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
 import de.kontower.kontower.account.application.LedgerRepository;
 import de.kontower.kontower.account.application.OpenAccountService;
+import de.kontower.kontower.account.application.ReconcileLedgerService;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.domain.Account;
@@ -133,6 +134,7 @@ class AccountConfigurationTest {
     void defaultProfileStartsNoDatabaseInfrastructure() {
         assertThat(context.getEnvironment().getActiveProfiles()).isEmpty();
         assertThat(context.getBeansOfType(JpaAccountRepositoryAdapter.class)).isEmpty();
+        assertThat(context.getBeansOfType(ReconcileLedgerService.class)).isEmpty();
         assertThat(context.getBeanNamesForType(DataSource.class)).isEmpty();
         assertThat(context.getBeanNamesForType(Flyway.class)).isEmpty();
         assertThat(context.getBeanNamesForType(EntityManagerFactory.class)).isEmpty();
