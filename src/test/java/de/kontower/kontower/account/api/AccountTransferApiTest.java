@@ -21,8 +21,8 @@ import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.identity.application.TokenIssuer;
 import de.kontower.kontower.identity.application.UserRepository;
-import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestCallers;
 import de.kontower.kontower.support.identity.TestLogins;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -78,7 +78,7 @@ class AccountTransferApiTest {
     }
 
     private Account openAccount(String balance, String currency, AccountStatus status) {
-        Account opened = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
+        Account opened = openAccountService.openAccount(TestCallers.employee(), TestCustomers.newCustomer(createCustomerService));
         Account account = new Account(opened.id(), opened.customerId(), opened.iban(),
                 Money.of(new BigDecimal(balance), Currency.getInstance(currency)), status);
         accountRepository.save(account);

@@ -2,10 +2,12 @@ package de.kontower.kontower.account.infrastructure.config;
 
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.CustomerDirectory;
+import de.kontower.kontower.account.application.DepositRepository;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.IbanGenerator;
+import de.kontower.kontower.account.application.LedgerRepository;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.application.TransferService;
@@ -15,6 +17,8 @@ import de.kontower.kontower.account.infrastructure.iban.BankNumberingPolicy;
 import de.kontower.kontower.account.infrastructure.iban.InMemoryAccountNumberSequence;
 import de.kontower.kontower.account.infrastructure.iban.KontoWerkIbanGenerator;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryDepositRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryLedgerRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
 import de.kontower.kontower.customer.application.GetCustomerService;
 import de.kontower.kontower.shared.application.TransactionRunner;
@@ -27,10 +31,10 @@ import org.springframework.context.annotation.Profile;
  * Spring wiring for the account module. Domain and application classes stay free of
  * Spring annotations; they are instantiated here.
  * <p>
- * The {@link AccountRepository}, the {@link TransferRepository} and the {@link AccountNumberSequence}
- * depend on the profile: the in-memory implementations below are used unless the {@code postgres}
- * profile is active, in which case {@code persistence.PostgresPersistenceConfiguration} provides the
- * JPA adapters and the PostgreSQL sequence instead. The beans have the same names in both places, so
+ * The repositories and the {@link AccountNumberSequence} depend on the profile: the in-memory
+ * implementations below are used unless the {@code postgres} profile is active, in which case
+ * {@code persistence.PostgresPersistenceConfiguration} provides the JPA adapters and the PostgreSQL
+ * sequence instead. The beans have the same names in both places, so
  * the two variants can never exist together. The {@link TransactionRunner} is shared by all modules
  * and comes from {@code shared.config.TransactionConfiguration}.
  * <p>
@@ -48,6 +52,18 @@ public class AccountConfiguration {
     @Profile("!postgres")
     InMemoryAccountRepository accountRepository() {
         return new InMemoryAccountRepository();
+    }
+
+    @Bean
+    @Profile("!postgres")
+    InMemoryDepositRepository depositRepository() {
+        return new InMemoryDepositRepository();
+    }
+
+    @Bean
+    @Profile("!postgres")
+    InMemoryLedgerRepository ledgerRepository() {
+        return new InMemoryLedgerRepository();
     }
 
     @Bean
@@ -86,14 +102,17 @@ public class AccountConfiguration {
     }
 
     @Bean
-    DepositService depositService(AccountRepository accountRepository, TransactionRunner transactionRunner) {
-        return new DepositService(accountRepository, transactionRunner);
+    DepositService depositService(AccountRepository accountRepository, DepositRepository depositRepository,
+            LedgerRepository ledgerRepository, TransactionRunner transactionRunner) {
+        return new DepositService(
+                accountRepository, depositRepository, ledgerRepository, transactionRunner, Clock.systemUTC());
     }
 
     @Bean
     TransferService transferService(AccountRepository accountRepository, TransferRepository transferRepository,
-            TransactionRunner transactionRunner) {
-        return new TransferService(accountRepository, transferRepository, transactionRunner, Clock.systemUTC());
+            LedgerRepository ledgerRepository, TransactionRunner transactionRunner) {
+        return new TransferService(
+                accountRepository, transferRepository, ledgerRepository, transactionRunner, Clock.systemUTC());
     }
 
     @Bean

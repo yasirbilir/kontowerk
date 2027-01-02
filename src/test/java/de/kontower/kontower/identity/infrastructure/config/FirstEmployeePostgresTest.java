@@ -80,7 +80,12 @@ class FirstEmployeePostgresTest {
         return logs.resolve(name + ".log");
     }
 
+    /**
+     * Each process gets its own temporary directory. Spring Boot creates a directory there whose name is
+     * the same for both, and a start fails if the other process creates it at the same moment.
+     */
     private Process startApplication(String name) throws IOException {
+        Path temporaryFiles = Files.createDirectory(logs.resolve(name + "-tmp"));
         byte[] secret = new byte[32];
         new SecureRandom().nextBytes(secret);
         String mainClasspath = Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
@@ -88,6 +93,7 @@ class FirstEmployeePostgresTest {
                 .collect(Collectors.joining(File.pathSeparator));
         ProcessBuilder builder = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Djava.io.tmpdir=" + temporaryFiles,
                 KontowerApplication.class.getName(), "--server.port=0")
                 .redirectErrorStream(true)
                 .redirectOutput(log(name).toFile());

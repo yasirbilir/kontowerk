@@ -6,12 +6,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import de.kontower.kontower.account.application.AccountRepository;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.IdempotencyKeyReusedException;
+import de.kontower.kontower.account.application.LedgerRepository;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.InsufficientFundsException;
+import de.kontower.kontower.account.domain.LedgerTransaction;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
 import de.kontower.kontower.customer.application.CreateCustomerService;
@@ -19,6 +21,7 @@ import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestCallers;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -35,6 +38,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -76,6 +81,9 @@ class TransferServicePostgresTest {
     private TransferRepository transferRepository;
 
     @Autowired
+    private LedgerRepository ledgerRepository;
+
+    @Autowired
     private TransactionRunner transactionRunner;
 
     @Autowired
@@ -92,12 +100,12 @@ class TransferServicePostgresTest {
     }
 
     private Account openAccountWith100() {
-        Account account = openAccountService.openAccount(Caller.employee(), TestCustomers.newCustomer(createCustomerService));
-        return depositService.deposit(account.id(), eur("100.00"));
+        Account account = openAccountService.openAccount(TestCallers.employee(), TestCustomers.newCustomer(createCustomerService));
+        return depositService.deposit(TestCallers.employee(), account.id(), eur("100.00"), UUID.randomUUID()).account();
     }
 
     private static Caller ownerOf(Account account) {
-        return Caller.customer(account.customerId());
+        return TestCallers.customer(account.customerId());
     }
 
     // --- one transaction ---
@@ -145,7 +153,92 @@ class TransferServicePostgresTest {
         assertNothingChanged();
     }
 
+    // --- ledger ---
+
+    @Test
+    void transferIsPostedWithTwoEntriesAndTheUserWhoStartedIt() {
+        Caller owner = ownerOf(a);
+
+        Transfer transfer = transferService.transfer(owner, a.id(), b.iban(), eur("10.00"), UUID.randomUUID());
+
+        UUID ledgerTransactionId = jdbc.sql("SELECT id FROM ledger_transaction WHERE transfer_id = ?")
+                .param(transfer.id()).query(UUID.class).single();
+        assertThat(ledgerRepository.findById(ledgerTransactionId))
+                .contains(LedgerTransaction.transfer(ledgerTransactionId, transfer, owner.userId()));
+        assertThat(jdbc.sql("""
+                        SELECT ledger_account || ' ' || direction || ' ' || amount || ' ' || currency || ' ' || account_id
+                        FROM ledger_entry WHERE transaction_id = ? ORDER BY line_no""")
+                .param(ledgerTransactionId).query(String.class).list()).containsExactly(
+                        "CUSTOMER_DEPOSITS DEBIT 10.00 EUR " + a.id(), "CUSTOMER_DEPOSITS CREDIT 10.00 EUR " + b.id());
+    }
+
+    @Test
+    void failureOfTheLedgerRollsBackBothAccountsAndTheTransfer() {
+        assertLedgerFailureRollsBackEverything("ledger failed", transaction -> {
+            throw new IllegalStateException("ledger failed");
+        });
+    }
+
+    @Test
+    void failureAfterTheLedgerIsStoredRollsBackEverything() {
+        assertLedgerFailureRollsBackEverything("later step failed", transaction -> {
+            ledgerRepository.save(transaction);
+            throw new IllegalStateException("later step failed");
+        });
+    }
+
+    /** Every statement succeeds; only the check of the database at commit finds the additional entry. */
+    @Test
+    void failureOfTheLedgerCheckAtCommitRollsBackEverything() {
+        assertLedgerFailureRollsBackEverything("has 3 entries instead of 2", transaction -> {
+            ledgerRepository.save(transaction);
+            jdbc.sql("INSERT INTO ledger_entry (transaction_id, line_no, ledger_account, direction, amount, currency)"
+                    + " VALUES (?, 3, 'COUNTER_CASH', 'DEBIT', 1.00, 'EUR')").param(transaction.id()).update();
+        });
+    }
+
+    private void assertLedgerFailureRollsBackEverything(String message, Consumer<LedgerTransaction> save) {
+        UUID key = UUID.randomUUID();
+        AtomicReference<String> storedInTransaction = new AtomicReference<>();
+        AtomicReference<UUID> ledgerTransactionId = new AtomicReference<>();
+        TransferService failing = new TransferService(accountRepository, transferRepository,
+                new ForwardingLedgerRepository(ledgerRepository) {
+                    @Override
+                    public void save(LedgerTransaction transaction) {
+                        storedInTransaction.set(
+                                balance(a) + ", " + balance(b) + ", transfers: " + transferIds().size());
+                        ledgerTransactionId.set(transaction.id());
+                        save.accept(transaction);
+                    }
+                }, transactionRunner, Clock.systemUTC());
+
+        assertThatThrownBy(() -> failing.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key))
+                .hasStackTraceContaining(message);
+
+        assertThat(storedInTransaction).hasValue("90.00, 110.00, transfers: 1");
+        assertNothingChanged();
+        assertThat(ledgerRepository.findById(ledgerTransactionId.get())).isEmpty();
+        assertThat(jdbc.sql("SELECT count(*) FROM ledger_entry WHERE transaction_id = ?")
+                .param(ledgerTransactionId.get()).query(Integer.class).single()).isZero();
+
+        Transfer retried = transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("20.00"), key);
+        assertAccounts("80.00", "120.00", 2);
+        assertThat(storedTransferIds()).containsExactly(retried.id());
+    }
+
     // --- repeated requests ---
+
+    @Test
+    void usedKeyWithOtherContentPostsNothing() {
+        UUID key = UUID.randomUUID();
+        Transfer first = transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("10.00"), key);
+
+        assertThatThrownBy(() -> transferService.transfer(ownerOf(a), a.id(), b.iban(), eur("10.01"), key))
+                .isInstanceOf(IdempotencyKeyReusedException.class);
+
+        assertAccounts("90.00", "110.00", 2);
+        assertThat(storedTransferIds()).containsExactly(first.id());
+    }
 
     @Test
     void repeatedRequestReturnsTheStoredTransferEvenIfTheSourceIsClosedMeanwhile() {
@@ -261,8 +354,9 @@ class TransferServicePostgresTest {
             @Override
             public void save(Account account) {
                 if (deposited.compareAndSet(false, true)) {
-                    async(() -> depositService.deposit(b.id(), eur("5.00"))).orTimeout(WAIT_SECONDS, TimeUnit.SECONDS)
-                            .join();
+                    async(() -> depositService.deposit(
+                            TestCallers.employee(), b.id(), eur("5.00"), UUID.randomUUID()))
+                            .orTimeout(WAIT_SECONDS, TimeUnit.SECONDS).join();
                 }
                 super.save(account);
             }
@@ -349,7 +443,7 @@ class TransferServicePostgresTest {
                 .hasCauseInstanceOf(CannotAcquireLockException.class)
                 .hasStackTraceContaining("deadlock detected");
         assertAccounts(thereWon ? "90.00" : "130.00", thereWon ? "110.00" : "70.00", 2);
-        assertThat(storedTransferIds()).containsExactly((thereWon ? there : back).join().id());
+        assertThat(transferIds()).containsExactly((thereWon ? there : back).join().id());
     }
 
     private Transfer transferSavingSourceFirst(Account from, Account to, String amount, CyclicBarrier bothHoldOneRow) {
@@ -391,11 +485,46 @@ class TransferServicePostgresTest {
         assertThat(deadlocks).hasValue(0);
     }
 
+    /** Deposits lock one account, transfers two; all of them write to the ledger afterwards. */
+    @Test
+    void parallelDepositsAndTransfersArePostedOnceAndNeverDeadlock() throws Exception {
+        int rounds = 10;
+        AtomicInteger deadlocks = new AtomicInteger();
+        List<CompletableFuture<Void>> running = new ArrayList<>();
+        for (Account account : List.of(a, b)) {
+            Account other = account == a ? b : a;
+            running.add(async(() -> {
+                for (int i = 0; i < rounds; i++) {
+                    transferWithRetry(account, other.iban(), account == a ? "1.00" : "0.50", deadlocks);
+                }
+                return null;
+            }));
+            running.add(async(() -> {
+                for (int i = 0; i < rounds; i++) {
+                    UUID key = UUID.randomUUID();
+                    retryConflicts(() -> depositService.deposit(
+                            TestCallers.employee(), account.id(), eur("2.00"), key), deadlocks);
+                }
+                return null;
+            }));
+        }
+        CompletableFuture.allOf(running.toArray(CompletableFuture[]::new)).get(50, TimeUnit.SECONDS);
+
+        // 10 x 2.00 into each account, 10 x 1.00 from a to b and 10 x 0.50 back
+        assertAccounts("115.00", "125.00", 31);
+        assertThat(storedTransferIds()).hasSize(20);
+        assertThat(deadlocks).hasValue(0);
+    }
+
     private void transferWithRetry(Account from, Iban to, String amount, AtomicInteger deadlocks) {
         UUID key = UUID.randomUUID();
+        retryConflicts(() -> transferService.transfer(ownerOf(from), from.id(), to, eur(amount), key), deadlocks);
+    }
+
+    private static void retryConflicts(Runnable request, AtomicInteger deadlocks) {
         for (int attempt = 1; ; attempt++) {
             try {
-                transferService.transfer(ownerOf(from), from.id(), to, eur(amount), key);
+                request.run();
                 return;
             } catch (ConcurrencyConflictException e) {
                 if (e.getCause() instanceof CannotAcquireLockException) {
@@ -412,7 +541,7 @@ class TransferServicePostgresTest {
     // --- helpers ---
 
     private TransferService service(AccountRepository accounts, TransferRepository transfers) {
-        return new TransferService(accounts, transfers, transactionRunner, Clock.systemUTC());
+        return new TransferService(accounts, transfers, ledgerRepository, transactionRunner, Clock.systemUTC());
     }
 
     /** The first two lookups return only after both have been made; later lookups do not wait. */
@@ -515,7 +644,26 @@ class TransferServicePostgresTest {
         return jdbc.sql("SELECT version FROM account WHERE id = ?").param(account.id()).query(Long.class).single();
     }
 
+    /** The stored transfers, after checking that the ledger contains exactly the same and explains both balances. */
     private List<UUID> storedTransferIds() {
+        List<UUID> stored = transferIds();
+        assertThat(jdbc.sql("""
+                        SELECT t.transfer_id FROM ledger_transaction t
+                        JOIN ledger_entry e ON e.transaction_id = t.id AND e.direction = 'DEBIT'
+                        WHERE t.type = 'TRANSFER' AND e.account_id IN (:a, :b)""")
+                .param("a", a.id()).param("b", b.id()).query(UUID.class).list())
+                .as("transfers in the ledger").containsExactlyInAnyOrderElementsOf(stored);
+        for (Account account : List.of(a, b)) {
+            assertThat(jdbc.sql("""
+                            SELECT sum(CASE direction WHEN 'CREDIT' THEN amount ELSE -amount END)
+                            FROM ledger_entry WHERE account_id = ?""")
+                    .param(account.id()).query(BigDecimal.class).single())
+                    .as("ledger balance").isEqualByComparingTo(balance(account));
+        }
+        return stored;
+    }
+
+    private List<UUID> transferIds() {
         return jdbc.sql("SELECT id FROM transfer WHERE source_account_id IN (?, ?)").params(a.id(), b.id())
                 .query(UUID.class).list();
     }

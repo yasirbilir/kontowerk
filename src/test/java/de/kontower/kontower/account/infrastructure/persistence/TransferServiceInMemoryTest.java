@@ -4,15 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.kontower.kontower.account.application.AccountRepository;
+import de.kontower.kontower.account.application.LedgerRepository;
 import de.kontower.kontower.account.application.TransferRepository;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
+import de.kontower.kontower.account.domain.LedgerTransaction;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
 import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -20,12 +23,15 @@ import java.util.Collections;
 import java.util.Currency;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -40,7 +46,8 @@ class TransferServiceInMemoryTest {
 
     private final InMemoryAccountRepository accounts = new InMemoryAccountRepository();
     private final InMemoryTransferRepository transfers = new InMemoryTransferRepository();
-    private final DirectTransactionRunner runner = new DirectTransactionRunner(accounts, transfers);
+    private final InMemoryLedgerRepository ledger = new InMemoryLedgerRepository();
+    private final DirectTransactionRunner runner = new DirectTransactionRunner(accounts, transfers, ledger);
     private final UUID a = UUID.randomUUID();
     private final UUID b = UUID.randomUUID();
     private final UUID customerOfA = UUID.randomUUID();
@@ -54,7 +61,7 @@ class TransferServiceInMemoryTest {
     }
 
     private Caller ownerOf(UUID accountId) {
-        return Caller.customer(accountId.equals(a) ? customerOfA : customerOfB);
+        return TestCallers.customer(accountId.equals(a) ? customerOfA : customerOfB);
     }
 
     @Test
@@ -92,8 +99,36 @@ class TransferServiceInMemoryTest {
         }, transfers);
     }
 
+    @Test
+    void failureBeforeTheLedgerIsStoredRestoresBothAccountsAndTheTransfer() {
+        assertFailureLeavesNothingBehind(service(accounts, transfers, new ForwardingLedgerRepository(ledger) {
+            @Override
+            public void save(LedgerTransaction transaction) {
+                throw new IllegalStateException("storage failed");
+            }
+        }));
+    }
+
+    @Test
+    void failureAfterTheLedgerIsStoredRemovesEverythingAgain() {
+        AtomicReference<UUID> ledgerTransactionId = new AtomicReference<>();
+        assertFailureLeavesNothingBehind(service(accounts, transfers, new ForwardingLedgerRepository(ledger) {
+            @Override
+            public void save(LedgerTransaction transaction) {
+                super.save(transaction);
+                ledgerTransactionId.set(transaction.id());
+                throw new IllegalStateException("storage failed");
+            }
+        }));
+        assertThat(ledger.findById(ledgerTransactionId.get())).isEmpty();
+    }
+
     private void assertFailureLeavesNothingBehind(AccountRepository failingAccounts, TransferRepository failingTransfers) {
-        assertThatThrownBy(() -> service(failingAccounts, failingTransfers).transfer(ownerOf(a), a, IBAN_B, eur("10.00"), key))
+        assertFailureLeavesNothingBehind(service(failingAccounts, failingTransfers));
+    }
+
+    private void assertFailureLeavesNothingBehind(TransferService failing) {
+        assertThatThrownBy(() -> failing.transfer(ownerOf(a), a, IBAN_B, eur("10.00"), key))
                 .hasMessage("storage failed");
 
         assertThat(balance(a)).isEqualTo(eur("100.00"));
@@ -109,11 +144,19 @@ class TransferServiceInMemoryTest {
 
     @Test
     void parallelRequestsWithTheSameKeyMoveTheMoneyOnce() throws Exception {
-        TransferService service = service(accounts, transfers);
+        Queue<LedgerTransaction> posted = new ConcurrentLinkedQueue<>();
+        TransferService service = service(accounts, transfers, new ForwardingLedgerRepository(ledger) {
+            @Override
+            public void save(LedgerTransaction transaction) {
+                super.save(transaction);
+                posted.add(transaction);
+            }
+        });
 
         List<Transfer> results = inParallel(8, () -> service.transfer(ownerOf(a), a, IBAN_B, eur("10.00"), key));
 
         assertThat(new HashSet<>(results)).hasSize(1);
+        assertThat(posted).extracting(LedgerTransaction::transferId).containsExactly(results.getFirst().id());
         assertThat(balance(a)).isEqualTo(eur("90.00"));
         assertThat(balance(b)).isEqualTo(eur("110.00"));
     }
@@ -158,7 +201,12 @@ class TransferServiceInMemoryTest {
     }
 
     private TransferService service(AccountRepository accountRepository, TransferRepository transferRepository) {
-        return new TransferService(accountRepository, transferRepository, runner, Clock.systemUTC());
+        return service(accountRepository, transferRepository, ledger);
+    }
+
+    private TransferService service(AccountRepository accountRepository, TransferRepository transferRepository,
+            LedgerRepository ledgerRepository) {
+        return new TransferService(accountRepository, transferRepository, ledgerRepository, runner, Clock.systemUTC());
     }
 
     private Money balance(UUID id) {

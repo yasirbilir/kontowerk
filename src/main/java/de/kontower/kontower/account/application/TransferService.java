@@ -2,6 +2,7 @@ package de.kontower.kontower.account.application;
 
 import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.Iban;
+import de.kontower.kontower.account.domain.LedgerTransaction;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
@@ -16,11 +17,12 @@ import java.util.UUID;
 /**
  * Use case: transfer money from one KontoWerk account to another one, found by its IBAN.
  * <p>
- * Both balances and the {@link Transfer} are stored in one read-write transaction of the
- * {@link TransactionRunner}: either all three or nothing.
+ * Both balances, the {@link Transfer} and its {@link LedgerTransaction} are stored in one read-write
+ * transaction of the {@link TransactionRunner}: either all four or nothing.
  * <p>
  * <b>Repeated requests.</b> The client sends an idempotency key. If the source account already
- * made a transfer with that key, this transfer is returned and no money moves.
+ * made a transfer with that key, this transfer is returned, no money moves and nothing
+ * is posted to the ledger.
  * <p>
  * <b>Two different concurrency problems:</b>
  * <ul>
@@ -29,7 +31,8 @@ import java.util.UUID;
  *   <li><i>Deadlock:</i> A to B and B to A each hold one account row and wait for the other.
  *       Optimistic locking does not prevent this; a fixed order does. The account with the lower
  *       id is always saved first, so the second transfer waits before it holds a row itself.
- *       Every other use case that saves several accounts must use the same order.</li>
+ *       Every other use case that saves several accounts must use the same order. The ledger is
+ *       written last, when both account rows are already locked.</li>
  * </ul>
  * Both end as {@link ConcurrencyConflictException} with nothing stored.
  */
@@ -37,13 +40,15 @@ public class TransferService {
 
     private final AccountRepository accountRepository;
     private final TransferRepository transferRepository;
+    private final LedgerRepository ledgerRepository;
     private final TransactionRunner transactionRunner;
     private final Clock clock;
 
     public TransferService(AccountRepository accountRepository, TransferRepository transferRepository,
-            TransactionRunner transactionRunner, Clock clock) {
+            LedgerRepository ledgerRepository, TransactionRunner transactionRunner, Clock clock) {
         this.accountRepository = Objects.requireNonNull(accountRepository, "accountRepository must not be null");
         this.transferRepository = Objects.requireNonNull(transferRepository, "transferRepository must not be null");
+        this.ledgerRepository = Objects.requireNonNull(ledgerRepository, "ledgerRepository must not be null");
         this.transactionRunner = Objects.requireNonNull(transactionRunner, "transactionRunner must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -107,6 +112,7 @@ public class TransferService {
         Transfer transfer = new Transfer(UUID.randomUUID(), source.id(), source.iban(), target.id(), target.iban(),
                 amount, clock.instant(), idempotencyKey);
         transferRepository.save(transfer);
+        ledgerRepository.save(LedgerTransaction.transfer(UUID.randomUUID(), transfer, caller.userId()));
         return transfer;
     }
 
@@ -114,7 +120,7 @@ public class TransferService {
             UUID idempotencyKey) {
         Optional<Transfer> earlier = transferRepository.findByIdempotencyKey(sourceAccountId, idempotencyKey);
         if (earlier.isPresent() && !earlier.get().hasSameContent(sourceAccountId, targetIban, amount)) {
-            throw new IdempotencyKeyReusedException();
+            throw new IdempotencyKeyReusedException("transfer");
         }
         return earlier;
     }

@@ -9,8 +9,12 @@ import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryDepositRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryLedgerRepository;
 import de.kontower.kontower.shared.application.TransactionRunner;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.util.Currency;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -61,10 +65,12 @@ class DirectTransactionRunnerTest {
         Account account = new Account(UUID.randomUUID(), UUID.randomUUID(), Iban.of("DE89370400440532013000"),
                 Money.of(BigDecimal.ZERO, EUR), AccountStatus.ACTIVE);
         repository.save(account);
-        DepositService service = new DepositService(repository, runner);
+        DepositService service = new DepositService(
+                repository, new InMemoryDepositRepository(), new InMemoryLedgerRepository(), runner, Clock.systemUTC());
         Runnable deposits = () -> {
             for (int i = 0; i < depositsPerThread; i++) {
-                service.deposit(account.id(), Money.of(BigDecimal.ONE, EUR));
+                service.deposit(
+                        TestCallers.employee(), account.id(), Money.of(BigDecimal.ONE, EUR), UUID.randomUUID());
             }
         };
 

@@ -7,6 +7,7 @@ import de.kontower.kontower.account.api.response.AccountResponse;
 import de.kontower.kontower.account.api.response.TransferResponse;
 import de.kontower.kontower.account.application.AccountNotFoundException;
 import de.kontower.kontower.account.application.CustomerNotEligibleException;
+import de.kontower.kontower.account.application.DepositResult;
 import de.kontower.kontower.account.application.DepositService;
 import de.kontower.kontower.account.application.GetAccountService;
 import de.kontower.kontower.account.application.GetTransferHistoryService;
@@ -83,13 +84,20 @@ public class AccountController {
         return ResponseEntity.ok(AccountResponse.from(account));
     }
 
-    /** Only at the counter: a customer who could do this would create money for themselves. */
+    /**
+     * Only at the counter: a customer who could do this would create money for themselves. A repeated
+     * request with the same key gets the same answer; the money is added only once.
+     */
     @PostMapping("/{accountId}/deposits")
     @PreAuthorize("hasRole('EMPLOYEE')")
     public ResponseEntity<AccountResponse> deposit(
-            @PathVariable UUID accountId, @Valid @RequestBody DepositRequest request) {
-        Account account = depositService.deposit(accountId, Money.of(request.amount(), request.currency()));
-        return ResponseEntity.ok(AccountResponse.from(account));
+            @AuthenticationPrincipal Caller caller,
+            @PathVariable UUID accountId,
+            @RequestHeader("Idempotency-Key") UUID idempotencyKey,
+            @Valid @RequestBody DepositRequest request) {
+        DepositResult result = depositService.deposit(
+                caller, accountId, Money.of(request.amount(), request.currency()), idempotencyKey);
+        return ResponseEntity.ok(AccountResponse.from(result));
     }
 
     /**

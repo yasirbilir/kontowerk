@@ -7,8 +7,8 @@ import de.kontower.kontower.customer.domain.Customer;
 import de.kontower.kontower.customer.domain.CustomerNumber;
 import de.kontower.kontower.customer.domain.CustomerStatus;
 import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerRepository;
-import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.time.LocalDate;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -24,7 +24,7 @@ class GetCustomerServiceTest {
     void anotherCustomerGetsNotFound() {
         UUID customerId = UUID.randomUUID();
 
-        assertThatThrownBy(() -> service.getCustomer(Caller.customer(UUID.randomUUID()), customerId))
+        assertThatThrownBy(() -> service.getCustomer(TestCallers.customer(UUID.randomUUID()), customerId))
                 .isInstanceOfSatisfying(CustomerNotFoundException.class,
                         e -> assertThat(e.customerId()).isEqualTo(customerId));
     }

@@ -91,7 +91,8 @@ abstract class AuthorizationContract {
     }
 
     private ResultActions deposit(RequestPostProcessor user, String accountId) throws Exception {
-        return send(post("/accounts/{id}/deposits", accountId).with(user), "{\"amount\":100.00,\"currency\":\"EUR\"}");
+        return send(post("/accounts/{id}/deposits", accountId).with(user)
+                .header("Idempotency-Key", UUID.randomUUID()), "{\"amount\":100.00,\"currency\":\"EUR\"}");
     }
 
     private ResultActions transfer(RequestPostProcessor user, UUID key) throws Exception {
