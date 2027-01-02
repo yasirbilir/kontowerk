@@ -14,11 +14,13 @@ import de.kontower.kontower.account.application.GetTransferHistoryService;
 import de.kontower.kontower.account.application.OpenAccountService;
 import de.kontower.kontower.account.application.TransferService;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryAccountRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryDepositRepository;
+import de.kontower.kontower.account.infrastructure.persistence.InMemoryLedgerRepository;
 import de.kontower.kontower.account.infrastructure.persistence.InMemoryTransferRepository;
-import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.exception.GlobalExceptionHandler;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.time.Clock;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -45,8 +47,9 @@ class AccountControllerConflictTest {
     private final MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AccountController(
             new OpenAccountService(repository, customerId -> true, () -> null, conflicting),
             new GetAccountService(repository, conflicting),
-            new DepositService(repository, conflicting),
-            new TransferService(repository, transfers, conflicting, Clock.systemUTC()),
+            new DepositService(repository, new InMemoryDepositRepository(), new InMemoryLedgerRepository(), conflicting,
+                    Clock.systemUTC()),
+            new TransferService(repository, transfers, new InMemoryLedgerRepository(), conflicting, Clock.systemUTC()),
             new GetTransferHistoryService(repository, transfers, conflicting)))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -56,7 +59,7 @@ class AccountControllerConflictTest {
     @BeforeEach
     void logIn() {
         SecurityContextHolder.getContext().setAuthentication(
-                new TestingAuthenticationToken(Caller.customer(UUID.randomUUID()), null));
+                new TestingAuthenticationToken(TestCallers.customer(UUID.randomUUID()), null));
     }
 
     @AfterEach
@@ -79,6 +82,7 @@ class AccountControllerConflictTest {
     @Test
     void conflictOnDepositReturns409ProblemDetail() throws Exception {
         expectConflict(mockMvc.perform(post("/accounts/{accountId}/deposits", UUID.randomUUID())
+                .header("Idempotency-Key", UUID.randomUUID())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"amount\":10.00,\"currency\":\"EUR\"}")));
     }

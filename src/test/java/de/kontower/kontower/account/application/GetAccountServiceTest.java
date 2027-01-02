@@ -7,7 +7,7 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
-import de.kontower.kontower.shared.application.Caller;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
 import java.util.Currency;
 import java.util.HashMap;
@@ -35,8 +35,8 @@ class GetAccountServiceTest {
         Account account = account();
         repository.save(account);
 
-        assertThat(service.getAccount(Caller.customer(account.customerId()), account.id())).isSameAs(account);
-        assertThatThrownBy(() -> service.getAccount(Caller.customer(UUID.randomUUID()), account.id()))
+        assertThat(service.getAccount(TestCallers.customer(account.customerId()), account.id())).isSameAs(account);
+        assertThatThrownBy(() -> service.getAccount(TestCallers.customer(UUID.randomUUID()), account.id()))
                 .isInstanceOf(AccountNotFoundException.class);
     }
 
@@ -45,14 +45,14 @@ class GetAccountServiceTest {
         Account account = account();
         repository.save(account);
 
-        assertThat(service.getAccount(Caller.employee(), account.id())).isSameAs(account);
+        assertThat(service.getAccount(TestCallers.employee(), account.id())).isSameAs(account);
     }
 
     @Test
     void throwsAccountNotFoundForUnknownId() {
         UUID unknownId = UUID.randomUUID();
 
-        assertThatThrownBy(() -> service.getAccount(Caller.employee(), unknownId))
+        assertThatThrownBy(() -> service.getAccount(TestCallers.employee(), unknownId))
                 .isInstanceOf(AccountNotFoundException.class)
                 .hasMessageContaining(unknownId.toString())
                 .satisfies(e -> assertThat(((AccountNotFoundException) e).accountId()).isEqualTo(unknownId));
@@ -63,8 +63,8 @@ class GetAccountServiceTest {
         Account account = account();
         repository.save(account);
 
-        service.getAccount(Caller.employee(), account.id());
-        assertThatThrownBy(() -> service.getAccount(Caller.employee(), UUID.randomUUID()))
+        service.getAccount(TestCallers.employee(), account.id());
+        assertThatThrownBy(() -> service.getAccount(TestCallers.employee(), UUID.randomUUID()))
                 .isInstanceOf(AccountNotFoundException.class);
 
         assertThat(transactions.readOnlyTransactions).isEqualTo(2);
@@ -73,7 +73,7 @@ class GetAccountServiceTest {
 
     @Test
     void rejectsNullAccountId() {
-        assertThatThrownBy(() -> service.getAccount(Caller.employee(), null))
+        assertThatThrownBy(() -> service.getAccount(TestCallers.employee(), null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("accountId");
     }

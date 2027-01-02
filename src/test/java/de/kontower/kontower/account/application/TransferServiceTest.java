@@ -8,12 +8,17 @@ import de.kontower.kontower.account.domain.AccountNotActiveException;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.InsufficientFundsException;
+import de.kontower.kontower.account.domain.LedgerAccount;
+import de.kontower.kontower.account.domain.LedgerEntry;
+import de.kontower.kontower.account.domain.LedgerTransaction;
+import de.kontower.kontower.account.domain.LedgerTransactionType;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.SameAccountTransferException;
 import de.kontower.kontower.account.domain.TargetAccountUnavailableException;
 import de.kontower.kontower.account.domain.Transfer;
 import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.ConcurrencyConflictException;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -41,11 +46,12 @@ class TransferServiceTest {
     private final RecordingTransactionRunner transactions = new RecordingTransactionRunner();
     private final FakeAccounts accounts = new FakeAccounts();
     private final FakeTransfers transfers = new FakeTransfers();
+    private final FakeLedger ledger = new FakeLedger();
     /** Every repository call in order, for example "save account ...". */
     private final List<String> calls = new ArrayList<>();
     private int callsOutsideTransaction;
     private final TransferService service =
-            new TransferService(accounts, transfers, transactions, Clock.fixed(NOW, ZoneOffset.UTC));
+            new TransferService(accounts, transfers, ledger, transactions, Clock.fixed(NOW, ZoneOffset.UTC));
 
     private final UUID key = UUID.randomUUID();
     private final Account source = stored(LOWER_ID, SOURCE_IBAN, "100.00");
@@ -58,7 +64,7 @@ class TransferServiceTest {
     }
 
     private static Caller ownerOf(Account account) {
-        return Caller.customer(account.customerId());
+        return TestCallers.customer(account.customerId());
     }
 
     private static Money eur(String amount) {
@@ -89,8 +95,9 @@ class TransferServiceTest {
 
     /** The fixed order prevents deadlocks, so it must not depend on the direction of the transfer. */
     @Test
-    void savesTheLowerIdFirstInBothDirectionsAndTheTransferLast() {
-        List<String> expected = List.of("save account " + LOWER_ID, "save account " + HIGHER_ID, "save transfer");
+    void savesTheLowerIdFirstInBothDirectionsAndTheLedgerLast() {
+        List<String> expected = List.of(
+                "save account " + LOWER_ID, "save account " + HIGHER_ID, "save transfer", "save ledger");
 
         service.transfer(ownerOf(source), LOWER_ID, TARGET_IBAN, eur("10.00"), key);
         assertThat(saves()).isEqualTo(expected);
@@ -111,6 +118,37 @@ class TransferServiceTest {
         assertThat(calls).startsWith("find account " + source.id(), "find transfer");
     }
 
+    // --- ledger ---
+
+    @Test
+    void transferIsPostedToTheLedgerWithTheUserWhoStartedIt() {
+        Caller owner = ownerOf(source);
+
+        Transfer transfer = service.transfer(owner, source.id(), TARGET_IBAN, eur("30.00"), key);
+
+        assertThat(ledger.stored).hasSize(1);
+        LedgerTransaction posted = ledger.stored.getFirst();
+        assertThat(posted).isEqualTo(new LedgerTransaction(posted.id(), LedgerTransactionType.TRANSFER, transfer.id(),
+                null, owner.userId(), NOW, List.of(
+                        LedgerEntry.debit(LedgerAccount.customerDeposits(source.id()), eur("30.00")),
+                        LedgerEntry.credit(LedgerAccount.customerDeposits(target.id()), eur("30.00")))));
+    }
+
+    /** Everything is stored in one transaction, so a failure of the ledger is a failure of the transfer. */
+    @Test
+    void failureOfTheLedgerIsPassedOnFromTheSameTransaction() {
+        IllegalStateException failure = new IllegalStateException("ledger failed");
+        ledger.onSave = () -> {
+            throw failure;
+        };
+
+        assertThatThrownBy(() -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key))
+                .isSameAs(failure);
+
+        assertThat(transactions.readWriteTransactions).isEqualTo(1);
+        assertThat(transactions.readOnlyTransactions).isZero();
+    }
+
     // --- rejected transfers ---
 
     @Test
@@ -126,7 +164,7 @@ class TransferServiceTest {
     /** The same answer as for an unknown account, also for an employee. */
     @Test
     void onlyTheOwnerCanTransfer() {
-        for (Caller other : List.of(ownerOf(target), Caller.employee())) {
+        for (Caller other : List.of(ownerOf(target), TestCallers.employee())) {
             assertThatThrownBy(() -> service.transfer(other, source.id(), TARGET_IBAN, eur("10.00"), key))
                     .isInstanceOf(AccountNotFoundException.class);
         }
@@ -244,6 +282,7 @@ class TransferServiceTest {
         };
 
         assertThat(service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("30.00"), key)).isEqualTo(winner);
+        assertThat(ledger.stored).isEmpty();
 
         assertThat(transactions.readWriteTransactions).isEqualTo(1);
         assertThat(transactions.readOnlyTransactions).isEqualTo(1);
@@ -285,6 +324,16 @@ class TransferServiceTest {
         assertNullRejected("amount", () -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, null, key));
         assertNullRejected("idempotencyKey", () -> service.transfer(ownerOf(source), source.id(), TARGET_IBAN, eur("1.00"), null));
         assertThat(transactions.readWriteTransactions).isZero();
+    }
+
+    @Test
+    void rejectsMissingDependencies() {
+        Clock clock = Clock.systemUTC();
+        assertNullRejected("accountRepository", () -> new TransferService(null, transfers, ledger, transactions, clock));
+        assertNullRejected("transferRepository", () -> new TransferService(accounts, null, ledger, transactions, clock));
+        assertNullRejected("ledgerRepository", () -> new TransferService(accounts, transfers, null, transactions, clock));
+        assertNullRejected("transactionRunner", () -> new TransferService(accounts, transfers, ledger, null, clock));
+        assertNullRejected("clock", () -> new TransferService(accounts, transfers, ledger, transactions, null));
     }
 
     private static void assertNullRejected(String name, Runnable call) {
@@ -353,6 +402,23 @@ class TransferServiceTest {
 
         @Override
         public List<Transfer> findByAccountId(UUID accountId, int page, int size) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private final class FakeLedger implements LedgerRepository {
+        private final List<LedgerTransaction> stored = new ArrayList<>();
+        private Runnable onSave = () -> { };
+
+        @Override
+        public void save(LedgerTransaction transaction) {
+            record("save ledger");
+            onSave.run();
+            stored.add(transaction);
+        }
+
+        @Override
+        public Optional<LedgerTransaction> findById(UUID id) {
             throw new UnsupportedOperationException();
         }
     }

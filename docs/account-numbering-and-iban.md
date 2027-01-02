@@ -210,32 +210,34 @@ Example `404` body (`application/problem+json`):
 ## REST API: deposit money
 
 `POST /accounts/{accountId}/deposits` adds money to an existing account through `DepositService`
-and returns the updated account in the same JSON format as `POST /accounts`.
+and returns the account right after the deposit in the same JSON format as `POST /accounts`.
 
 A deposit is independent of the numbering described above. The IBAN is generated once, when the
-account is opened, and never changes; `DepositService` changes only the balance and uses neither
+account is opened, and never changes; `DepositService` changes only the balance, records the deposit and uses neither
 `IbanGenerator` nor `AccountNumberSequence`.
 
 ```bash
 curl -i -X POST http://localhost:8080/accounts/a5525955-6f1d-47c6-bf85-da643629fa6c/deposits \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 3b0d8f52-6c1e-4c0b-9a77-2f4e1d5c8a90' \
   -d '{"amount":25.50,"currency":"EUR"}'
 ```
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
+| `Idempotency-Key` (header) | UUID string | yes | created by the client, once per deposit; belongs to the account |
 | `amount` | JSON number | yes | positive, at most 12 integer digits and 2 decimal places; never rounded |
 | `currency` | string | yes | upper-case ISO 4217 code; must match the account's currency |
 
 | Status | When |
 |---|---|
-| `200 OK` | money deposited; the body contains the new balance |
-| `400 Bad Request` | `amount` or `currency` missing or invalid, malformed JSON, or `accountId` is not a valid UUID |
+| `200 OK` | money deposited, or already deposited by an earlier request with this key; the body contains the balance right after the deposit |
+| `400 Bad Request` | header, `amount` or `currency` missing or invalid, malformed JSON, or `accountId` is not a valid UUID |
 | `404 Not Found` | no account with this id exists, or it belongs to somebody else |
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | request body is not `application/json` |
-| `422 Unprocessable Content` | the account is `FROZEN` or `CLOSED`, or has another currency |
+| `422 Unprocessable Content` | the account is `FROZEN` or `CLOSED`, has another currency, or the key was already used for a deposit with another amount or currency |
 
 Example `422` body (`application/problem+json`):
 

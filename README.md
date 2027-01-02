@@ -40,9 +40,10 @@ and frameworks.
 - **Login and access control:** `POST /login` returns a signed access token (JWT). Customers see and use only their own data and accounts; employees serve all customers. Failed logins are limited.
 - **Open an account:** `POST /accounts` creates, for an existing `ACTIVE` customer, an `ACTIVE` EUR account with a zero balance and a system-generated IBAN, and returns its path in the `Location` header.
 - **Get an account:** `GET /accounts/{accountId}` returns an existing account.
-- **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account; concurrent deposits never overwrite each other.
-- **Transfer money:** `POST /accounts/{accountId}/transfers` moves money to another KontoWerk account, found by its IBAN. Both balances and the transfer record are stored together or not at all, and an idempotency key makes repeated requests safe.
+- **Deposit money:** `POST /accounts/{accountId}/deposits` adds an amount to an `ACTIVE` account. The balance, the deposit record and the ledger entries are stored together or not at all, concurrent deposits never overwrite each other, and an idempotency key makes repeated requests safe.
+- **Transfer money:** `POST /accounts/{accountId}/transfers` moves money to another KontoWerk account, found by its IBAN. Both balances, the transfer record and the ledger entries are stored together or not at all, and an idempotency key makes repeated requests safe.
 - **Transfer history:** `GET /accounts/{accountId}/transfers` lists outgoing and incoming transfers, newest first.
+- **Double-entry ledger:** every deposit and transfer is also posted as balanced debit and credit entries that can never be changed, see [Ledger](#ledger).
 - **Money value object:** `BigDecimal` amounts, always two decimal places, banker's rounding (`HALF_EVEN`), no negative amounts, currency-safe `add` / `subtract`.
 - **German IBAN value object:** normalization (whitespace, upper case with `Locale.ROOT`) and full ISO 13616 MOD-97 validation.
 - **Account lifecycle:** `ACTIVE → FROZEN → CLOSED` with enforced rules: no deposits or withdrawals unless active, no overdraft, closing only with a zero balance.
@@ -61,9 +62,9 @@ flowchart LR
 
     subgraph account [account module]
         api["api<br/>AccountController, DTOs"]
-        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, TransferRepository,<br/>IbanGenerator, CustomerDirectory"]
-        domain["domain<br/>Account, Transfer, Money, Iban, AccountStatus"]
-        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>KontoWerkIbanGenerator, CustomerModuleDirectory,<br/>AccountConfiguration"]
+        app["application<br/>OpenAccountService, GetAccountService, DepositService,<br/>TransferService, GetTransferHistoryService<br/>ports: AccountRepository, DepositRepository,<br/>TransferRepository, LedgerRepository,<br/>IbanGenerator, CustomerDirectory"]
+        domain["domain<br/>Account, Deposit, Transfer, LedgerTransaction,<br/>Money, Iban, AccountStatus"]
+        infra["infrastructure<br/>InMemoryAccountRepository, JpaAccountRepositoryAdapter<br/>InMemoryDepositRepository, JpaDepositRepositoryAdapter<br/>InMemoryTransferRepository, JpaTransferRepositoryAdapter<br/>InMemoryLedgerRepository, JpaLedgerRepositoryAdapter<br/>KontoWerkIbanGenerator, CustomerModuleDirectory,<br/>AccountConfiguration"]
     end
 
     customer["customer module<br/>same four layers<br/>Customer, CustomerNumber, CustomerStatus"]
@@ -100,7 +101,7 @@ src/main/java/de/kontower/kontower
 ├── account
 │   ├── api                     REST controller, request/response DTOs
 │   ├── application             use cases, ports, application exceptions
-│   ├── domain                  Account, AccountStatus, Transfer, Money, Iban
+│   ├── domain                  Account, Deposit, Transfer, ledger types, Money, Iban
 │   └── infrastructure
 │       ├── config              Spring bean wiring
 │       ├── customer            adapter to the customer module
@@ -134,6 +135,7 @@ src/main/resources
 ```
 
 Transfers are part of the `account` module, because a transfer changes two accounts in one
+transaction. The ledger is there too, because only deposits and transfers write to it, in the same
 transaction. The `customer` module knows neither accounts nor users; they refer to a customer, never
 the other way round.
 
@@ -156,8 +158,8 @@ Access control is split in three, so that each rule is in the module it belongs 
 | May this role do this at all? | `@PreAuthorize` at the controller method | `403` |
 | Is it the caller's own data? | use case, with `Caller` from `shared` | `404`, as if it did not exist |
 
-`Caller` only says "an employee" or "the customer with this id". It is in `shared`, because `account` and
-`customer` both need it and must not know `identity`.
+`Caller` only says "an employee" or "the customer with this id", and the id of the logged-in user. It is in
+`shared`, because `account` and `customer` both need it and must not know `identity`.
 
 ## Domain model
 
@@ -177,6 +179,46 @@ stateDiagram-v2
 - A transfer needs two different `ACTIVE` accounts in the same currency. All rules are checked before the first balance changes.
 - `CLOSED` is final. Freezing a frozen account and closing a closed account do nothing.
 - Account identity is based only on its id, so balance and status changes do not affect equality.
+
+### Ledger
+
+The ledger is the financial history: it shows **why** a balance is what it is. `Account.balance` stays the
+current balance. All rules, such as "no overdraft", use it, and it is never calculated from the ledger. Both
+are written in the same transaction, so for every account:
+
+```text
+balance = sum of CREDIT entries - sum of DEBIT entries
+```
+
+**Double entry.** One `LedgerTransaction` has at least two entries in one currency, and its debits equal its
+credits. Money is never created or lost; it only moves between ledger accounts. For the bank, money in a
+customer account is a debt, so `CREDIT` increases the balance of a customer and `DEBIT` decreases it.
+
+| Type | `DEBIT` | `CREDIT` | Refers to | Initiated by |
+|---|---|---|---|---|
+| `DEPOSIT` | `COUNTER_CASH` | `CUSTOMER_DEPOSITS` of the account | the deposit | the employee |
+| `TRANSFER` | `CUSTOMER_DEPOSITS` of the source | `CUSTOMER_DEPOSITS` of the target | the transfer | the customer |
+| `OPENING_BALANCE` | `OPENING_BALANCE` | `CUSTOMER_DEPOSITS` of the account | nothing | nobody |
+
+`COUNTER_CASH` and `OPENING_BALANCE` are technical accounts of the bank. They belong to no customer, and
+the cash is simulated.
+
+**All or nothing.** A deposit stores the new balance, the `Deposit` and the ledger transaction in one
+transaction; a transfer stores both balances, the `Transfer` and the ledger transaction. If one of them
+fails, all are rolled back, in both profiles. A repeated request with the same `Idempotency-Key` posts
+nothing. Accounts are always saved before the ledger, so the ledger adds no new deadlock.
+
+**Never changed.** A mistake would be corrected by another transaction in the opposite direction. In PostgreSQL:
+
+- Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on both ledger tables.
+- At commit, a deferred trigger checks the number of entries, the single currency and the balance of debits
+  and credits. So nothing can be added to an old transaction either.
+- Unique constraints allow only one ledger transaction per deposit and per transfer.
+
+**Opening balances.** The ledger is younger than the accounts. Migration `V9` therefore posts one
+`OPENING_BALANCE` for every account that has money at that moment, also for `FROZEN` ones. Older deposits
+and transfers are not posted again, because their amounts are already included. New accounts start with
+zero and need no opening balance.
 
 ### Customers
 
@@ -370,10 +412,14 @@ The response has the same format as above.
 curl -i -X POST http://localhost:8080/accounts/24855468-9f3c-4106-b31f-f843f3b65c75/deposits \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 3b0d8f52-6c1e-4c0b-9a77-2f4e1d5c8a90' \
   -d '{"amount":25.50,"currency":"EUR"}'
 ```
 
-The response is `200 OK` with the updated account:
+The `Idempotency-Key` header is required: a UUID that the client creates once per deposit. It belongs to
+the account, so the same key for another account is another deposit.
+
+The response is `200 OK` with the account right after the deposit:
 
 ```json
 {
@@ -388,6 +434,14 @@ The response is `200 OK` with the updated account:
 
 The amount must be positive, with at most 12 integer digits and 2 decimal places. More decimal
 places are rejected, never rounded.
+
+If the outcome is unknown, for example after a timeout, send the same request with the same key again:
+
+- If the first request was successful, the money is not added again and the response is the same as the
+  first one. Its `balance` and `status` are those right after the deposit, even if the account changed
+  since; `GET /accounts/{accountId}` shows the current ones.
+- If the first request failed, nothing was stored, and the deposit is made now.
+- The same key with another amount or currency gets `422`.
 
 ### Transfer money
 
@@ -447,7 +501,7 @@ Request errors are returned as [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457
 | `409 Conflict` | the request conflicted with a concurrent change; nothing was stored, so it can be retried |
 | `415 Unsupported Media Type` | the request body is not JSON |
 | `429 Too Many Requests` | too many failed logins; `Retry-After` says how many seconds to wait |
-| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the email address is already used, the `customerId` for a new account belongs to no customer, to a `BLOCKED` one or to somebody else, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer |
+| `422 Unprocessable Content` | the request is valid, but a rule rejects it: the email address is already used, the `customerId` for a new account belongs to no customer, to a `BLOCKED` one or to somebody else, the account is `FROZEN` or `CLOSED` or has another currency, the balance is too low, source and target are the same account, the target cannot receive the transfer, or the idempotency key was used for a different transfer or deposit |
 
 An unknown, inactive or otherwise unusable target account always gives the same `422` answer, so the
 response does not reveal the state of someone else's account. An unknown and a `BLOCKED` customer also
@@ -463,11 +517,10 @@ get the same answer. It is `422` and not `404`, because `404` is about the resou
 - **One employee only:** employees cannot create other employees yet, and passwords cannot be changed.
 - **Registration reveals used addresses:** the `422` answer shows that an email address is registered, and the number of registrations is not limited.
 - **Blocking while an account is opened:** no endpoint can block a customer yet. Once there is one, a customer who is blocked at the same moment could still get the account, because the check does not lock the customer.
-- **No idempotency for deposits:** unlike transfers, deposits have no idempotency key. A repeated deposit request is a new deposit, so whether a retry is safe depends on the outcome:
-  - `404` and `422`: the deposit was rejected and nothing was stored.
-  - `409`: an optimistic-locking conflict; nothing was stored. The request can be sent again, which reads the account again and recalculates the balance.
-  - Network errors and `500` responses with an unknown outcome: do not retry blindly, because the money may already have been added. Check the account first.
-- **No ledger:** transfers are recorded, deposits are not, so a balance cannot be recalculated from the history.
+- **The ledger starts with the opening balances:** it cannot show how a balance came about before migration `V9`. Deposits made before migration `V7` are not recorded anywhere.
+- **The ledger is not compared with the balances automatically:** a balance that is changed directly with SQL is not noticed.
+- **The ledger has no endpoint:** it can only be read in the database.
+- **The ledger is protected against mistakes, not against the owner of the tables:** the application uses the same database user as Flyway, and this user can disable the triggers.
 - **KontoWerk accounts only:** there is no connection to other banks or to SEPA.
 - **Moving pages:** a transfer made while a client reads the history page by page shifts the following pages.
 
@@ -506,11 +559,15 @@ Docker must be running; otherwise the PostgreSQL integration tests fail.
 | Profile | Activate with | Persistence |
 |---|---|---|
 | default | nothing | In memory. DataSource, JPA and Flyway are not started. Data is lost on restart. |
-| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); customers, users, accounts and transfers are stored by the JPA adapters; customer and account numbers come from the PostgreSQL sequences `customer_number_seq` and `account_number_serial_seq`. Each use case runs in one database transaction. |
+| `postgres` | `SPRING_PROFILES_ACTIVE=postgres` | PostgreSQL. Flyway (`db/migration`) creates the schema, JPA validates it (`ddl-auto=validate`); customers, users, accounts, deposits, transfers and the ledger are stored by the JPA adapters; customer and account numbers come from the PostgreSQL sequences `customer_number_seq` and `account_number_serial_seq`. Each use case runs in one database transaction. |
 
 > **Upgrading a database:** migration `V5` adds the foreign key from accounts to customers. It fails on
 > purpose, and changes nothing, if the database contains accounts whose customer does not exist.
 > Correct these rows first, or start with an empty database if it only contains test data.
+>
+> Migration `V9` posts the opening balances of the [ledger](#ledger). **Stop all older versions of the
+> application first:** they would change balances without writing to the ledger. During the migration,
+> accounts can be read but not changed. It fails, and changes nothing, if the ledger is not empty.
 
 The `postgres` profile reads its connection settings from environment variables. No
 credentials are stored in the repository.
@@ -568,17 +625,17 @@ Two different problems can occur when transfers run at the same time:
 | Why the other one is not enough | the order does not notice outdated data | the version check does not prevent waiting |
 | If it happens anyway | rollback, `409 Conflict` | PostgreSQL cancels one transaction: rollback, `409 Conflict` |
 
-Every use case that changes several accounts must save them in this order.
+Every use case that changes several accounts must save them in this order, and the ledger after them.
 
 ## Testing
 
 The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc, Testcontainers). They cover:
 
 - **Security:** every endpoint without a token, every row of the access table, forged and expired tokens, locked users, login limits, and that no password, hash or token is logged.
-- **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, customer data and customer numbers, email addresses, passwords and the rules for user roles.
+- **Domain:** money arithmetic and rounding, IBAN normalization and checksum, account rules and status transitions, balanced ledger transactions, customer data and customer numbers, email addresses, passwords and the rules for user roles.
 - **Application:** all use cases, with test doubles for the ports, including duplicate-IBAN retries, transaction boundaries and input validation.
 - **Infrastructure:** in-memory repository, account numbering, MOD-97 check digits, concurrent number allocation, serialized in-memory use cases with rollback and Spring wiring.
-- **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers, rollback and deadlocks against a real PostgreSQL in Docker.
+- **PostgreSQL:** Flyway migrations, JPA adapters, database sequence, transactions, optimistic locking, idempotent transfers and deposits, ledger constraints and triggers, opening balances, rollback and deadlocks against a real PostgreSQL in Docker.
 - **API:** end-to-end MockMvc tests for every endpoint, including all error responses.
 
 ## Roadmap
@@ -597,7 +654,10 @@ The project has automated tests at every layer (JUnit 5, AssertJ, Spring MockMvc
 - [ ] Withdrawals
 - [x] Customer module: create and get individual customers
 - [x] Link accounts to existing customers
-- [ ] Idempotent deposits and a complete account transaction history (ledger)
+- [x] Idempotent deposits
+- [x] Double-entry ledger with opening balances
+- [ ] Automatic comparison of ledger and balances
+- [ ] Account statement with deposits and transfers
 - [x] Identity module: users, roles and self-registration
 - [x] Authentication and authorization: login, access tokens, roles and account ownership
 - [ ] Endpoints to lock users, block customers and create employees

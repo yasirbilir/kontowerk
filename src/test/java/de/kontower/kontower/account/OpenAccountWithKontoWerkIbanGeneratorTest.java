@@ -16,9 +16,9 @@ import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.customer.application.GetCustomerService;
 import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerNumberGenerator;
 import de.kontower.kontower.customer.infrastructure.persistence.InMemoryCustomerRepository;
-import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.persistence.DirectTransactionRunner;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -59,7 +59,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void firstOpenedAccountGetsFirstKontoWerkIban() {
-        Account account = service.openAccount(Caller.employee(), newCustomer());
+        Account account = service.openAccount(TestCallers.employee(), newCustomer());
 
         assertThat(account.iban()).isEqualTo(Iban.of("DE66100200300010000001"));
         assertThat(repository.existsByIban(account.iban())).isTrue();
@@ -67,7 +67,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void openedAccountKeepsExistingDomainDefaults() {
-        Account account = service.openAccount(Caller.employee(), newCustomer());
+        Account account = service.openAccount(TestCallers.employee(), newCustomer());
 
         assertThat(account.status()).isEqualTo(AccountStatus.ACTIVE);
         assertThat(account.balance()).isEqualTo(Money.of(BigDecimal.ZERO, Currency.getInstance("EUR")));
@@ -77,8 +77,8 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
     void twoAccountsOfSameCustomerGetDifferentIbans() {
         UUID customerId = newCustomer();
 
-        Account first = service.openAccount(Caller.employee(), customerId);
-        Account second = service.openAccount(Caller.employee(), customerId);
+        Account first = service.openAccount(TestCallers.employee(), customerId);
+        Account second = service.openAccount(TestCallers.employee(), customerId);
 
         assertThat(first.customerId()).isEqualTo(second.customerId());
         assertThat(first.iban()).isNotEqualTo(second.iban());
@@ -88,8 +88,8 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
 
     @Test
     void differentCustomersGetDifferentAccountNumbers() {
-        Account first = service.openAccount(Caller.employee(), newCustomer());
-        Account second = service.openAccount(Caller.employee(), newCustomer());
+        Account first = service.openAccount(TestCallers.employee(), newCustomer());
+        Account second = service.openAccount(TestCallers.employee(), newCustomer());
 
         assertThat(accountNumberOf(first)).isNotEqualTo(accountNumberOf(second));
     }
@@ -108,7 +108,7 @@ class OpenAccountWithKontoWerkIbanGeneratorTest {
                 futures.add(executor.submit(() -> {
                     start.await();
                     for (int i = 0; i < accountsPerThread; i++) {
-                        ibans.add(service.openAccount(Caller.employee(), newCustomer()).iban());
+                        ibans.add(service.openAccount(TestCallers.employee(), newCustomer()).iban());
                     }
                     return null;
                 }));

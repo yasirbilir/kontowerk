@@ -7,7 +7,7 @@ import de.kontower.kontower.account.domain.Account;
 import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
-import de.kontower.kontower.shared.application.Caller;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Currency;
@@ -38,17 +38,17 @@ class OpenAccountServiceTest {
 
     @Test
     void customerOpensAccountsOnlyForThemselves() {
-        assertThat(serviceGenerating(IBAN_A).openAccount(Caller.customer(CUSTOMER_ID), CUSTOMER_ID).customerId())
+        assertThat(serviceGenerating(IBAN_A).openAccount(TestCallers.customer(CUSTOMER_ID), CUSTOMER_ID).customerId())
                 .isEqualTo(CUSTOMER_ID);
 
         assertThatThrownBy(() -> serviceGenerating(IBAN_A)
-                .openAccount(Caller.customer(UUID.randomUUID()), CUSTOMER_ID))
+                .openAccount(TestCallers.customer(UUID.randomUUID()), CUSTOMER_ID))
                 .isInstanceOf(CustomerNotEligibleException.class);
     }
 
     @Test
     void opensAccountForGivenCustomer() {
-        Account account = serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        Account account = serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(account.customerId()).isEqualTo(CUSTOMER_ID);
         assertThat(account.id()).isNotNull();
@@ -56,28 +56,28 @@ class OpenAccountServiceTest {
 
     @Test
     void newAccountHasZeroEuroBalance() {
-        Account account = serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        Account account = serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(account.balance()).isEqualTo(Money.of(new BigDecimal("0.00"), Currency.getInstance("EUR")));
     }
 
     @Test
     void newAccountIsActive() {
-        Account account = serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        Account account = serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(account.status()).isEqualTo(AccountStatus.ACTIVE);
     }
 
     @Test
     void newAccountGetsGeneratedIban() {
-        Account account = serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        Account account = serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(account.iban()).isEqualTo(IBAN_A);
     }
 
     @Test
     void newAccountIsSavedInRepository() {
-        Account account = serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        Account account = serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(repository.saved).containsExactly(account);
     }
@@ -86,8 +86,8 @@ class OpenAccountServiceTest {
     void eachOpenedAccountGetsItsOwnId() {
         OpenAccountService service = serviceGenerating(IBAN_A, IBAN_B);
 
-        Account first = service.openAccount(Caller.employee(), CUSTOMER_ID);
-        Account second = service.openAccount(Caller.employee(), CUSTOMER_ID);
+        Account first = service.openAccount(TestCallers.employee(), CUSTOMER_ID);
+        Account second = service.openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(first.id()).isNotEqualTo(second.id());
         assertThat(repository.saved).containsExactly(first, second);
@@ -97,7 +97,7 @@ class OpenAccountServiceTest {
 
     @Test
     void runsTheWholeUseCaseInOneReadWriteTransaction() {
-        serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(transactions.readWriteTransactions).isEqualTo(1);
         assertThat(transactions.readOnlyTransactions).isZero();
@@ -110,7 +110,7 @@ class OpenAccountServiceTest {
         repository.assignedIbans.add(IBAN_A);
 
         new OpenAccountService(repository, customers, new StubIbanGenerator(IBAN_A, IBAN_B), transactions)
-                .openAccount(Caller.employee(), CUSTOMER_ID);
+                .openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(transactions.readWriteTransactions).isEqualTo(1);
         assertThat(repository.callsOutsideTransaction).isZero();
@@ -118,7 +118,7 @@ class OpenAccountServiceTest {
 
     @Test
     void nullCustomerIdIsRejectedBeforeAnyTransactionStarts() {
-        assertThatThrownBy(() -> serviceGenerating(IBAN_A).openAccount(Caller.employee(), null))
+        assertThatThrownBy(() -> serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), null))
                 .isInstanceOf(NullPointerException.class);
 
         assertThat(transactions.readWriteTransactions).isZero();
@@ -132,7 +132,7 @@ class OpenAccountServiceTest {
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A);
         OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
-        assertThatThrownBy(() -> service.openAccount(Caller.employee(), CUSTOMER_ID))
+        assertThatThrownBy(() -> service.openAccount(TestCallers.employee(), CUSTOMER_ID))
                 .isInstanceOf(CustomerNotEligibleException.class)
                 .hasMessage("the customer does not exist or is not active");
 
@@ -142,7 +142,7 @@ class OpenAccountServiceTest {
 
     @Test
     void checksTheGivenCustomerOnceInsideTheTransaction() {
-        serviceGenerating(IBAN_A).openAccount(Caller.employee(), CUSTOMER_ID);
+        serviceGenerating(IBAN_A).openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(customers.checked).containsExactly(CUSTOMER_ID);
         assertThat(customers.callsOutsideTransaction).isZero();
@@ -156,7 +156,7 @@ class OpenAccountServiceTest {
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A, IBAN_B);
         OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
-        Account account = service.openAccount(Caller.employee(), CUSTOMER_ID);
+        Account account = service.openAccount(TestCallers.employee(), CUSTOMER_ID);
 
         assertThat(account.iban()).isEqualTo(IBAN_B);
         assertThat(generator.calls).isEqualTo(2);
@@ -168,7 +168,7 @@ class OpenAccountServiceTest {
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A);
         OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
-        assertThatThrownBy(() -> service.openAccount(Caller.employee(), CUSTOMER_ID))
+        assertThatThrownBy(() -> service.openAccount(TestCallers.employee(), CUSTOMER_ID))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unassigned IBAN");
         assertThat(generator.calls).isEqualTo(OpenAccountService.MAX_IBAN_ATTEMPTS);
@@ -179,7 +179,7 @@ class OpenAccountServiceTest {
     void rejectsNullIbanFromGenerator() {
         OpenAccountService service = new OpenAccountService(repository, customers, () -> null, transactions);
 
-        assertThatThrownBy(() -> service.openAccount(Caller.employee(), CUSTOMER_ID))
+        assertThatThrownBy(() -> service.openAccount(TestCallers.employee(), CUSTOMER_ID))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("IbanGenerator");
         assertThat(repository.saved).isEmpty();
@@ -192,7 +192,7 @@ class OpenAccountServiceTest {
         StubIbanGenerator generator = new StubIbanGenerator(IBAN_A);
         OpenAccountService service = new OpenAccountService(repository, customers, generator, transactions);
 
-        assertThatThrownBy(() -> service.openAccount(Caller.employee(), null))
+        assertThatThrownBy(() -> service.openAccount(TestCallers.employee(), null))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessageContaining("customerId");
         assertThat(generator.calls).isZero();

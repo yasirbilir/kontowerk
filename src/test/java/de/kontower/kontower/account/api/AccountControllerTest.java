@@ -319,9 +319,19 @@ class AccountControllerTest {
         return JsonPath.read(created, "$.accountId");
     }
 
+    /** A new request with its own key. */
     private ResultActions postDeposit(Object accountId, String json) throws Exception {
-        return perform(post("/accounts/{accountId}/deposits", accountId)
-                .contentType(MediaType.APPLICATION_JSON).content(json));
+        return postDeposit(accountId, UUID.randomUUID(), json);
+    }
+
+    private ResultActions postDeposit(Object accountId, Object key, String json) throws Exception {
+        MockHttpServletRequestBuilder request = post("/accounts/{accountId}/deposits", accountId)
+                .contentType(MediaType.APPLICATION_JSON).content(json);
+        return perform(key == null ? request : request.header("Idempotency-Key", key));
+    }
+
+    private static String bodyOf(ResultActions response) throws Exception {
+        return response.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
     }
 
     private void expectBalance(String accountId, String balance) throws Exception {
@@ -448,6 +458,91 @@ class AccountControllerTest {
 
         expectUnprocessable(postDeposit(accountId, "{\"amount\":10.00,\"currency\":\"EUR\"}"),
                 "cannot deposit: account is CLOSED");
+
+        expectBalance(accountId, "0.00");
+    }
+
+    // --- Idempotency-Key of deposits ---
+
+    @Test
+    void repeatedDepositGetsTheFirstAnswerAndAddsNoMoney() throws Exception {
+        String accountId = openAccount();
+        UUID key = UUID.randomUUID();
+        String first = bodyOf(postDeposit(accountId, key, "{\"amount\":25.50,\"currency\":\"EUR\"}"));
+        postDeposit(accountId, "{\"amount\":4.50,\"currency\":\"EUR\"}").andExpect(status().isOk());
+
+        assertThat(first).contains("\"balance\":25.50,");
+        assertThat(bodyOf(postDeposit(accountId, key, "{\"amount\":25.50,\"currency\":\"EUR\"}"))).isEqualTo(first);
+        assertThat(bodyOf(postDeposit(accountId, key, "{\"amount\":25.5,\"currency\":\"EUR\"}"))).isEqualTo(first);
+        expectBalance(accountId, "30.00");
+    }
+
+    @Test
+    void repeatedDepositGetsTheFirstAnswerAfterTheAccountWasFrozenOrClosed() throws Exception {
+        String accountId = openAccount();
+        UUID key = UUID.randomUUID();
+        String json = "{\"amount\":25.50,\"currency\":\"EUR\"}";
+        String first = bodyOf(postDeposit(accountId, key, json));
+
+        changeStoredAccount(accountId, account -> account.withdraw(account.balance()));
+        changeStoredAccount(accountId, Account::freeze);
+        assertThat(bodyOf(postDeposit(accountId, key, json))).isEqualTo(first);
+
+        changeStoredAccount(accountId, Account::close);
+        assertThat(bodyOf(postDeposit(accountId, key, json))).isEqualTo(first);
+
+        perform(get("/accounts/{accountId}", accountId)).andExpect(jsonPath("$.status").value("CLOSED"));
+        expectBalance(accountId, "0.00");
+    }
+
+    @Test
+    void usedKeyWithOtherAmountOrCurrencyReturnsUnprocessableContent() throws Exception {
+        String accountId = openAccount();
+        UUID key = UUID.randomUUID();
+        postDeposit(accountId, key, "{\"amount\":25.50,\"currency\":\"EUR\"}").andExpect(status().isOk());
+
+        String detail = "the idempotency key was already used for a different deposit";
+        expectUnprocessable(postDeposit(accountId, key, "{\"amount\":25.51,\"currency\":\"EUR\"}"), detail);
+        expectUnprocessable(postDeposit(accountId, key, "{\"amount\":25.50,\"currency\":\"USD\"}"), detail);
+
+        expectBalance(accountId, "25.50");
+    }
+
+    @Test
+    void sameKeyCanBeUsedForAnotherAccount() throws Exception {
+        String accountId = openAccount();
+        String otherId = openAccount();
+        UUID key = UUID.randomUUID();
+
+        postDeposit(accountId, key, "{\"amount\":10.00,\"currency\":\"EUR\"}").andExpect(status().isOk());
+        postDeposit(otherId, key, "{\"amount\":7.00,\"currency\":\"EUR\"}").andExpect(status().isOk());
+
+        expectBalance(accountId, "10.00");
+        expectBalance(otherId, "7.00");
+    }
+
+    @Test
+    void keyOfARejectedDepositCanBeUsedAgain() throws Exception {
+        String accountId = openAccount();
+        UUID key = UUID.randomUUID();
+        postDeposit(accountId, key, "{\"amount\":10.00,\"currency\":\"USD\"}").andExpect(status().is(422));
+
+        postDeposit(accountId, key, "{\"amount\":20.00,\"currency\":\"EUR\"}").andExpect(status().isOk());
+
+        expectBalance(accountId, "20.00");
+    }
+
+    @Test
+    void missingOrInvalidKeyReturnsBadRequestAndKeepsTheBalance() throws Exception {
+        String accountId = openAccount();
+
+        postDeposit(accountId, null, "{\"amount\":10.00,\"currency\":\"EUR\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail", containsString("Idempotency-Key")));
+        postDeposit(accountId, "not-a-uuid", "{\"amount\":10.00,\"currency\":\"EUR\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
 
         expectBalance(accountId, "0.00");
     }

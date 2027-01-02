@@ -8,7 +8,7 @@ import de.kontower.kontower.account.domain.AccountStatus;
 import de.kontower.kontower.account.domain.Iban;
 import de.kontower.kontower.account.domain.Money;
 import de.kontower.kontower.account.domain.Transfer;
-import de.kontower.kontower.shared.application.Caller;
+import de.kontower.kontower.support.identity.TestCallers;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -34,17 +34,17 @@ class GetTransferHistoryServiceTest {
 
     @Test
     void ownerSeesTheHistoryAndAnotherCustomerGetsNotFound() {
-        assertThat(service.getHistory(Caller.customer(account.customerId()), account.id(), 0, 20)).isEqualTo(stored);
+        assertThat(service.getHistory(TestCallers.customer(account.customerId()), account.id(), 0, 20)).isEqualTo(stored);
         calls.clear();
 
-        assertThatThrownBy(() -> service.getHistory(Caller.customer(UUID.randomUUID()), account.id(), 0, 20))
+        assertThatThrownBy(() -> service.getHistory(TestCallers.customer(UUID.randomUUID()), account.id(), 0, 20))
                 .isInstanceOf(AccountNotFoundException.class);
         assertThat(calls).containsExactly("account, in transaction: true");
     }
 
     @Test
     void returnsTheRequestedPageInOneReadOnlyTransaction() {
-        assertThat(service.getHistory(Caller.employee(), account.id(), 2, 50)).isEqualTo(stored);
+        assertThat(service.getHistory(TestCallers.employee(), account.id(), 2, 50)).isEqualTo(stored);
 
         assertThat(calls).containsExactly("account, in transaction: true", "page 2, size 50, in transaction: true");
         assertThat(transactions.readOnlyTransactions).isEqualTo(1);
@@ -55,14 +55,14 @@ class GetTransferHistoryServiceTest {
     void unknownAccountIsNotFound() {
         UUID unknown = UUID.randomUUID();
 
-        assertThatThrownBy(() -> service.getHistory(Caller.employee(), unknown, 0, 20))
+        assertThatThrownBy(() -> service.getHistory(TestCallers.employee(), unknown, 0, 20))
                 .isInstanceOfSatisfying(AccountNotFoundException.class,
                         e -> assertThat(e.accountId()).isEqualTo(unknown));
     }
 
     @Test
     void rejectsNullAccountId() {
-        assertThatThrownBy(() -> service.getHistory(Caller.employee(), null, 0, 20))
+        assertThatThrownBy(() -> service.getHistory(TestCallers.employee(), null, 0, 20))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessage("accountId must not be null");
     }

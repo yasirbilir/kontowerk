@@ -50,7 +50,7 @@ class FlywayPostgresMigrationTest {
                 .query(String.class)
                 .list();
 
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
     }
 
     @Test
@@ -81,6 +81,41 @@ class FlywayPostgresMigrationTest {
                 "currency character varying", "executed_at timestamp with time zone", "idempotency_key uuid");
     }
 
+    @Test
+    void depositTableExistsWithExpectedColumns() {
+        List<String> columns = jdbc.sql("""
+                        SELECT column_name || ' ' || data_type || ' ' || is_nullable FROM information_schema.columns
+                        WHERE table_schema = current_schema() AND table_name = 'deposit'
+                        ORDER BY ordinal_position""")
+                .query(String.class)
+                .list();
+
+        assertThat(columns).containsExactly(
+                "id uuid NO", "account_id uuid NO", "amount numeric NO", "currency character varying NO",
+                "balance_after numeric NO", "executed_at timestamp with time zone NO", "idempotency_key uuid NO");
+    }
+
+    @Test
+    void ledgerTablesExistWithExpectedColumns() {
+        assertThat(columnsOf("ledger_transaction")).containsExactly(
+                "id uuid NO", "type character varying NO", "transfer_id uuid YES", "deposit_id uuid YES",
+                "initiated_by uuid YES", "posted_at timestamp with time zone NO", "entry_count integer NO");
+        assertThat(columnsOf("ledger_entry")).containsExactly(
+                "transaction_id uuid NO", "line_no integer NO", "ledger_account character varying NO",
+                "account_id uuid YES", "direction character varying NO", "amount numeric NO",
+                "currency character varying NO");
+    }
+
+    private List<String> columnsOf(String table) {
+        return jdbc.sql("""
+                        SELECT column_name || ' ' || data_type || ' ' || is_nullable FROM information_schema.columns
+                        WHERE table_schema = current_schema() AND table_name = ?
+                        ORDER BY ordinal_position""")
+                .param(table)
+                .query(String.class)
+                .list();
+    }
+
     // --- V5: every account belongs to an existing customer ---
 
     @Test
@@ -108,7 +143,7 @@ class FlywayPostgresMigrationTest {
 
             flyway.migrate();
 
-            assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("6");
+            assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("9");
             assertThat(customerIdsIn(schema)).containsExactly(customerId);
         });
     }

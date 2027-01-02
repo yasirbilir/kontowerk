@@ -30,7 +30,9 @@ class UserAuthenticationConverter implements Converter<Jwt, AbstractAuthenticati
     public AbstractAuthenticationToken convert(Jwt jwt) {
         User user = findActiveUserService.findActiveUser(UUID.fromString(jwt.getSubject()))
                 .orElseThrow(() -> new InvalidBearerTokenException("the user may not use the application"));
-        Caller caller = user.customerId().map(Caller::customer).orElseGet(Caller::employee);
+        Caller caller = user.customerId()
+                .map(customerId -> Caller.customer(user.id(), customerId))
+                .orElseGet(() -> Caller.employee(user.id()));
         return UsernamePasswordAuthenticationToken.authenticated(
                 caller, null, List.of(new SimpleGrantedAuthority("ROLE_" + user.role().name())));
     }

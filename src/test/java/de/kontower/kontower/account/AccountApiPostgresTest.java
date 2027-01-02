@@ -20,10 +20,10 @@ import de.kontower.kontower.customer.application.CreateCustomerService;
 import de.kontower.kontower.customer.application.CustomerRepository;
 import de.kontower.kontower.identity.application.TokenIssuer;
 import de.kontower.kontower.identity.application.UserRepository;
-import de.kontower.kontower.shared.application.Caller;
 import de.kontower.kontower.shared.application.TransactionRunner;
 import de.kontower.kontower.shared.persistence.InMemoryStore;
 import de.kontower.kontower.support.customer.TestCustomers;
+import de.kontower.kontower.support.identity.TestCallers;
 import de.kontower.kontower.support.identity.TestLogins;
 import de.kontower.kontower.support.postgres.PostgresIntegrationTest;
 import java.math.BigDecimal;
@@ -120,7 +120,7 @@ class AccountApiPostgresTest {
     void flywayAppliedAllMigrations() {
         MigrationInfo[] applied = flyway.info().applied();
 
-        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3", "4", "5", "6");
+        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
         assertThat(Arrays.stream(applied).map(MigrationInfo::getState)).containsOnly(MigrationState.SUCCESS);
     }
 
@@ -191,12 +191,12 @@ class AccountApiPostgresTest {
     @Test
     void customerAndAccountAreStoredOrRolledBackTogether() {
         UUID stored = transactionRunner.inTransaction(
-                () -> openAccountService.openAccount(Caller.employee(), newCustomer()).customerId());
+                () -> openAccountService.openAccount(TestCallers.employee(), newCustomer()).customerId());
         assertThat(accountsOf(stored)).isEqualTo(1);
 
         AtomicReference<UUID> rolledBack = new AtomicReference<>();
         assertThatThrownBy(() -> transactionRunner.inTransaction(() -> {
-            rolledBack.set(openAccountService.openAccount(Caller.employee(), newCustomer()).customerId());
+            rolledBack.set(openAccountService.openAccount(TestCallers.employee(), newCustomer()).customerId());
             throw new IllegalStateException("later step failed");
         })).hasMessage("later step failed");
 
@@ -302,6 +302,93 @@ class AccountApiPostgresTest {
 
         assertThat((BigDecimal) rowOf(sourceId).get("balance_amount")).isEqualByComparingTo("90.00");
         assertThat((BigDecimal) rowOf(targetId).get("balance_amount")).isEqualByComparingTo("10.00");
+        assertThat(postedTransfersByTheOwner(sourceId)).isEqualTo(10);
+    }
+
+    @Test
+    void usedKeyWithAnotherTransferAmountReturns422AndPostsNothing() throws Exception {
+        String sourceId = openAccount();
+        String targetIban = ibanOf(openAccount());
+        UUID key = UUID.randomUUID();
+        postDeposit(sourceId, "100.00", "EUR").andExpect(status().isOk());
+        postTransfer(sourceId, targetIban, "10.00", key).andExpect(status().isCreated());
+
+        postTransfer(sourceId, targetIban, "20.00", key).andExpect(status().is(422));
+
+        assertThat((BigDecimal) rowOf(sourceId).get("balance_amount")).isEqualByComparingTo("90.00");
+        assertThat(postedTransfersByTheOwner(sourceId)).isEqualTo(1);
+    }
+
+    /** Ledger transactions whose initiator is the user of the customer who owns the source account. */
+    private int postedTransfersByTheOwner(String sourceId) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM ledger_transaction l
+                        JOIN transfer t ON t.id = l.transfer_id
+                        JOIN account a ON a.id = t.source_account_id
+                        JOIN app_user u ON u.id = l.initiated_by AND u.customer_id = a.customer_id
+                        WHERE a.id = ?""")
+                .param(UUID.fromString(sourceId)).query(Integer.class).single();
+    }
+
+    /** The stored row, not the current account, answers the repeated request. */
+    @Test
+    void repeatedDepositGetsTheFirstAnswerAfterATransfer() throws Exception {
+        String accountId = openAccount();
+        UUID key = UUID.randomUUID();
+        String first = postDeposit(accountId, "100.00", "EUR", key).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        postTransfer(accountId, ibanOf(openAccount()), "30.00", UUID.randomUUID()).andExpect(status().isCreated());
+
+        postDeposit(accountId, "100.00", "EUR", key).andExpect(status().isOk())
+                .andExpect(content().string(first))
+                .andExpect(jsonPath("$.balance").value(100.00));
+
+        assertThat((BigDecimal) rowOf(accountId).get("balance_amount")).isEqualByComparingTo("70.00");
+    }
+
+    @Test
+    void parallelDepositsWithTheSameKeyGetTheSameAnswerAndAddTheMoneyOnce() throws Exception {
+        String accountId = openAccount();
+        try (ExecutorService clients = Executors.newFixedThreadPool(4)) {
+            for (int round = 0; round < 10; round++) {
+                UUID key = UUID.randomUUID();
+                Callable<String> request = () -> postDeposit(accountId, "1.00", "EUR", key)
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString();
+                Set<String> responses = new HashSet<>();
+                for (Future<String> response : clients.invokeAll(Collections.nCopies(4, request))) {
+                    responses.add(response.get());
+                }
+                assertThat(responses).hasSize(1);
+            }
+        }
+
+        assertThat((BigDecimal) rowOf(accountId).get("balance_amount")).isEqualByComparingTo("10.00");
+        assertThat(jdbc.sql("SELECT count(*) FROM deposit WHERE account_id = ?").param(UUID.fromString(accountId))
+                .query(Integer.class).single()).isEqualTo(10);
+        assertThat(postedDepositsByEmployees(accountId)).isEqualTo(10);
+    }
+
+    @Test
+    void usedKeyWithAnotherAmountReturns422AndPostsNothing() throws Exception {
+        String accountId = openAccount();
+        UUID key = UUID.randomUUID();
+        postDeposit(accountId, "25.50", "EUR", key).andExpect(status().isOk());
+
+        postDeposit(accountId, "30.00", "EUR", key).andExpect(status().is(422));
+
+        assertThat((BigDecimal) rowOf(accountId).get("balance_amount")).isEqualByComparingTo("25.50");
+        assertThat(postedDepositsByEmployees(accountId)).isEqualTo(1);
+    }
+
+    /** Ledger transactions whose initiator is a stored user with the role EMPLOYEE: the one who was logged in. */
+    private int postedDepositsByEmployees(String accountId) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM ledger_transaction t
+                        JOIN deposit d ON d.id = t.deposit_id
+                        JOIN app_user u ON u.id = t.initiated_by AND u.role = 'EMPLOYEE'
+                        WHERE d.account_id = ?""")
+                .param(UUID.fromString(accountId)).query(Integer.class).single();
     }
 
     private ResultActions postTransfer(String sourceId, String targetIban, String amount, UUID key) throws Exception {
@@ -331,7 +418,12 @@ class AccountApiPostgresTest {
     }
 
     private ResultActions postDeposit(String accountId, String amount, String currency) throws Exception {
+        return postDeposit(accountId, amount, currency, UUID.randomUUID());
+    }
+
+    private ResultActions postDeposit(String accountId, String amount, String currency, UUID key) throws Exception {
         return perform(post("/accounts/{id}/deposits", accountId)
+                .header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"amount\":" + amount + ",\"currency\":\"" + currency + "\"}"));
     }
